@@ -1,0 +1,337 @@
+"""Запуск игр: PCSX2 для PS2, DuckStation для PS1, ярлыки и exe для ПК-игр."""
+
+from __future__ import annotations
+
+import logging
+import os
+import subprocess
+import threading
+import time
+from pathlib import Path
+
+from . import winapi
+from .inifile import IniFile
+from .library import Disc, Game
+from .paths import Layout
+
+log = logging.getLogger(__name__)
+
+PS2_BIOS_SIZE = 4 * 1024 * 1024
+
+Setting = tuple[str, str, object]  # (секция, ключ, значение)
+
+
+class LaunchError(Exception):
+    """Понятное человеку сообщение о том, почему игра не запустилась."""
+
+
+class DryRunProcess:
+    """Подставной «процесс» для режима проверки (--dry-run): ничего не запускает, просто ждёт остановки."""
+
+    _next_pid = 900_000
+
+    def __init__(self, args):
+        self.args = args
+        self.pid = DryRunProcess._next_pid
+        DryRunProcess._next_pid += 1
+        self.returncode = None
+        self._done = threading.Event()
+
+    def poll(self):
+        return self.returncode
+
+    def wait(self, timeout=None):
+        if not self._done.wait(timeout):
+            raise subprocess.TimeoutExpired(self.args, timeout)
+        return self.returncode
+
+    def terminate(self):
+        if self.returncode is None:
+            self.returncode = 0
+        self._done.set()
+
+    kill = terminate
+
+
+def find_bios(folder: Path) -> str:
+    """Имя файла BIOS PS2 (ровно 4 МБ) в папке bios эмулятора."""
+    if folder.is_dir():
+        for path in sorted(folder.iterdir()):
+            if path.is_file() and path.stat().st_size == PS2_BIOS_SIZE:
+                return path.name
+    raise LaunchError(f"Не найден BIOS (файл 4 МБ) в папке {folder}")
+
+
+class Emulator:
+    """Общая часть: проверка файлов, настройка ini, запуск, вывод окна вперёд, закрытие."""
+
+    name = "?"
+    supports_disc_change = False
+    settings: list[Setting] = []      # что принудительно ставим в настройках эмулятора
+    new_ini_settings: list[Setting] = []  # что нужно, если файла настроек ещё нет
+
+    def __init__(self, layout: Layout, dry_run: bool = False):
+        self.layout = layout
+        self.dry_run = dry_run
+
+    @property
+    def folder(self) -> Path:
+        raise NotImplementedError
+
+    def exe(self) -> Path:
+        raise NotImplementedError
+
+    def ini_path(self) -> Path | None:
+        return None
+
+    def extra_settings(self) -> list[Setting]:
+        return []
+
+    def command(self, game: Game, disc: Disc) -> list[str]:
+        raise NotImplementedError
+
+    def change_disc(self, process, game: Game, boot: Disc, current: Disc, target: Disc) -> bool:
+        return False
+
+    def prepare(self) -> None:
+        """Выставить нужные настройки эмулятора (каждый раз перед запуском — вдруг кто-то поменял)."""
+        path = self.ini_path()
+        if path is None:
+            return
+        is_new = not path.is_file()
+        ini = IniFile.load(path)
+        for section, key, value in [*(self.new_ini_settings if is_new else []), *self.settings, *self.extra_settings()]:
+            ini.set(section, key, value)
+        if ini.save():
+            log.info("Обновлены настройки %s: %s", self.name, path)
+
+    def launch(self, game: Game, disc: Disc):
+        exe = self.exe()
+        if not exe.is_file():
+            raise LaunchError(f"Не найден эмулятор {self.name}: {exe}")
+        if disc.image is not None and not disc.image.is_file():
+            raise LaunchError(f"Не найден образ игры: {disc.image}")
+        self.prepare()
+        cmd = self.command(game, disc)
+        log.info("Запуск %s: %s", self.name, subprocess.list2cmdline(cmd))
+        if self.dry_run:
+            return DryRunProcess(cmd)
+        process = subprocess.Popen(cmd, cwd=str(exe.parent))
+        threading.Thread(target=self._bring_to_front, args=(process,), name=f"{self.name}-front", daemon=True).start()
+        return process
+
+    def main_window(self, process, timeout: float = 0.0):
+        """Самое большое видимое окно процесса (окно игры); ждём его появления до timeout секунд."""
+        deadline = time.monotonic() + timeout
+        while True:
+            hwnds = winapi.windows_of_process(process.pid, visible_only=True)
+            if hwnds:
+                return max(hwnds, key=winapi.window_area)
+            if time.monotonic() >= deadline or process.poll() is not None:
+                return None
+            time.sleep(0.2)
+
+    def _bring_to_front(self, process, limit: float = 30.0, settle: float = 5.0) -> None:
+        """Вывести окно игры вперёд и подержать, пока оно не простоит активным settle секунд.
+
+        При запуске эмулятор может пересоздать окно (переход на весь экран), и Windows
+        иногда отдаёт фокус предыдущей программе — тогда возвращаем окно игры.
+        Но если человек сам переключился (Alt+Tab, щелчок мышью), больше не вмешиваемся.
+        """
+        start = time.monotonic()
+        held_since = None
+        gained_tick = None  # когда окно игры стало активным (в тиках Windows)
+        while process.poll() is None and time.monotonic() - start < limit:
+            hwnd = self.main_window(process)
+            if hwnd:
+                _fg, fg_pid, fg_title = winapi.foreground_window()
+                if fg_pid == process.pid:
+                    if gained_tick is None:
+                        gained_tick = winapi.tick_count()
+                    held_since = held_since or time.monotonic()
+                    if time.monotonic() - held_since >= settle:
+                        log.info("Окно %s впереди (через %.1f с после запуска)", self.name, time.monotonic() - start)
+                        return
+                else:
+                    if gained_tick is not None and winapi.tick_diff(winapi.last_input_tick(), gained_tick) > 500:
+                        log.info("Человек переключился на «%s» — не мешаю", fg_title)
+                        return
+                    held_since = None
+                    gained_tick = None
+                    ok = winapi.force_foreground(hwnd)
+                    log.info("Вывожу %s вперёд (было активно: «%s»): %s",
+                             self.name, fg_title, "получилось" if ok else "не вышло")
+            time.sleep(0.3)
+        if process.poll() is None:
+            log.warning("Не удалось удержать окно %s впереди", self.name)
+
+    def stop(self, process, timeout: float = 10.0) -> None:
+        """Закрыть игру: сначала вежливо (как крестиком), если не вышло — принудительно."""
+        if process.poll() is not None:
+            return
+        if isinstance(process, DryRunProcess):
+            process.terminate()
+            return
+        hwnds = winapi.windows_of_process(process.pid, visible_only=True)
+        if not hwnds:
+            hwnds = [h for h in winapi.windows_of_process(process.pid) if "QWindow" in winapi.class_name(h)]
+        for hwnd in hwnds:
+            winapi.post_close(hwnd)
+        try:
+            process.wait(timeout)
+            log.info("%s закрыт", self.name)
+            return
+        except subprocess.TimeoutExpired:
+            log.warning("%s не закрылся за %s с — завершаю принудительно", self.name, timeout)
+        process.kill()
+        try:
+            process.wait(5)
+        except subprocess.TimeoutExpired:
+            log.error("Не удалось завершить %s (pid %s)", self.name, process.pid)
+
+
+class Pcsx2(Emulator):
+    name = "PCSX2"
+    new_ini_settings = [("UI", "SettingsVersion", 1)]
+    settings = [
+        ("UI", "SetupWizardIncomplete", False),  # не показывать мастер первого запуска
+        ("UI", "ConfirmShutdown", False),        # не спрашивать «точно выйти?»
+        ("UI", "StartFullscreen", True),
+        ("UI", "HideMouseCursor", True),
+        ("UI", "PauseOnFocusLoss", False),
+        ("UI", "InhibitScreensaver", True),
+        ("AutoUpdater", "CheckAtStartup", False),  # без окон «вышло обновление»
+    ]
+
+    @property
+    def folder(self) -> Path:
+        return self.layout.emulators / "PCSX2"
+
+    def exe(self) -> Path:
+        return self.folder / "pcsx2-qt.exe"
+
+    def ini_path(self) -> Path:
+        return self.folder / "inis" / "PCSX2.ini"
+
+    def extra_settings(self) -> list[Setting]:
+        return [("Filenames", "BIOS", find_bios(self.folder / "bios"))]
+
+    def command(self, game: Game, disc: Disc) -> list[str]:
+        # -nogui: только окно игры, без главного окна; когда игру закрывают, PCSX2 сам выходит.
+        return [str(self.exe()), "-nogui", "-fullscreen", "--", str(disc.image)]
+
+
+class DuckStation(Emulator):
+    name = "DuckStation"
+    supports_disc_change = True
+    DISC_HOTKEY = "Keyboard/F13"
+    settings = [
+        ("Main", "SetupWizardIncomplete", False),
+        ("Main", "ConfirmPowerOff", False),
+        ("Main", "StartFullscreen", True),
+        ("Main", "HideCursorInFullscreen", True),
+        ("Main", "PauseOnFocusLoss", False),
+        ("Main", "SaveStateOnExit", False),
+        ("Main", "InhibitScreensaver", True),
+        ("AutoUpdater", "CheckAtStartup", False),
+        ("BIOS", "PatchFastBoot", True),
+        ("Logging", "LogToFile", True),
+        ("Hotkeys", "SwitchToNextDisc", DISC_HOTKEY),  # этой клавишей программа меняет диск
+    ]
+
+    @property
+    def folder(self) -> Path:
+        return self.layout.emulators / "DuckStation"
+
+    def exe(self) -> Path:
+        found = sorted(self.folder.glob("duckstation-qt*.exe")) if self.folder.is_dir() else []
+        return found[0] if found else self.folder / "duckstation-qt-x64-ReleaseLTCG.exe"
+
+    def ini_path(self) -> Path:
+        return self.folder / "settings.ini"
+
+    def extra_settings(self) -> list[Setting]:
+        bios = find_bios(self.folder / "bios")
+        return [("BIOS", "PathNTSCU", bios), ("BIOS", "PathNTSCJ", bios), ("BIOS", "PathPAL", bios)]
+
+    @staticmethod
+    def playlist_order(game: Game, boot: Disc) -> list[Disc]:
+        """Порядок дисков в списке: сначала тот, с которого запустились, дальше по кругу."""
+        i = game.discs.index(boot)
+        return list(game.discs[i:] + game.discs[:i])
+
+    def _write_playlist(self, game: Game, boot: Disc) -> Path:
+        self.layout.runtime.mkdir(parents=True, exist_ok=True)
+        path = self.layout.runtime / f"{game.id}.m3u"
+        lines = [str(d.image) for d in self.playlist_order(game, boot)]
+        path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+        return path
+
+    def command(self, game: Game, disc: Disc) -> list[str]:
+        target = self._write_playlist(game, disc) if game.multi_disc else disc.image
+        return [str(self.exe()), "-nogui", "-fullscreen", "--", str(target)]
+
+    def change_disc(self, process, game: Game, boot: Disc, current: Disc, target: Disc) -> bool:
+        order = self.playlist_order(game, boot)
+        steps = (order.index(target) - order.index(current)) % len(order)
+        if steps == 0:
+            return True
+        log.info("Смена диска в %s: %d -> %d", game.title, current.number, target.number)
+        if self.dry_run:
+            return True
+        hwnd = self.main_window(process)
+        if hwnd is None:
+            return False
+        for _ in range(steps):
+            if not winapi.force_foreground(hwnd):
+                log.warning("Окно DuckStation не стало активным — команда смены диска может не дойти")
+            winapi.press_key(winapi.VK_F13)
+            time.sleep(0.5)
+        return True
+
+
+class PcLauncher(Emulator):
+    """ПК-игры: запуск ярлыка, exe или ссылки steam://."""
+
+    name = "ПК"
+
+    def launch(self, game: Game, disc: Disc):
+        command = os.path.expandvars(game.command or "")
+        log.info("Запуск ПК-игры %s: %s", game.title, command)
+        if self.dry_run:
+            return DryRunProcess([command])
+        if "://" in command:
+            os.startfile(command)
+            return None  # игру запускает Steam — следить за ней не можем
+        path = Path(command)
+        if not path.is_absolute():
+            path = self.layout.root / path
+        if not path.exists():
+            raise LaunchError(f"Не найден ярлык или файл игры: {path}")
+        if path.suffix.lower() == ".exe":
+            process = subprocess.Popen([str(path)], cwd=str(path.parent))
+            threading.Thread(target=self._bring_to_front, args=(process,), daemon=True).start()
+            return process
+        os.startfile(str(path))
+        return None
+
+
+class Emulators:
+    """Какой программой запускать игру каждой платформы."""
+
+    def __init__(self, layout: Layout, dry_run: bool = False):
+        self._by_platform: dict[str, Emulator] = {
+            "ps2": Pcsx2(layout, dry_run),
+            "ps1": DuckStation(layout, dry_run),
+            "pc": PcLauncher(layout, dry_run),
+        }
+
+    def for_game(self, game: Game) -> Emulator:
+        return self._by_platform[game.platform]
+
+    def prepare_all(self) -> None:
+        for emulator in self._by_platform.values():
+            try:
+                emulator.prepare()
+            except LaunchError as e:
+                log.warning("%s", e)

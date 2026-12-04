@@ -1,0 +1,177 @@
+import unittest
+from pathlib import Path
+
+from shadowmoses.console import (
+    Console, DiscInserted, DiscRemoved, ExitRequested, GameExited, LaunchFromDrive,
+)
+from shadowmoses.emulators import LaunchError
+from shadowmoses.library import Library
+
+LIBRARY = Library.from_dict({"games": [
+    {"id": "mgs1", "title": "Metal Gear Solid", "platform": "ps1",
+     "discs": [{"label": "MGS1_DISC1", "image": "d1.cue"}, {"label": "MGS1_DISC2", "image": "d2.cue"}]},
+    {"id": "mgs2", "title": "Metal Gear Solid 2", "platform": "ps2", "discs": [{"label": "MGS2", "image": "mgs2.iso"}]},
+    {"id": "tekken5", "title": "Tekken 5", "platform": "ps2", "discs": [{"label": "TEKKEN5", "image": "t5.iso"}]},
+    {"id": "mgs4", "title": "MGS4", "platform": "pc", "command": "steam://x", "discs": [{"label": "MGS4"}]},
+]}, Path("X:/"))
+
+
+class FakeProcess:
+    pid = 1
+
+    def __init__(self):
+        self.returncode = None
+
+    def poll(self):
+        return self.returncode
+
+    def wait(self, timeout=None):
+        return self.returncode
+
+
+class FakeEmulator:
+    def __init__(self, supports_disc_change=False, untracked=False):
+        self.supports_disc_change = supports_disc_change
+        self.untracked = untracked
+        self.change_ok = True
+        self.fail_with = None
+        self.launched = []
+        self.stopped = []
+        self.changes = []
+
+    def launch(self, game, disc):
+        if self.fail_with:
+            raise self.fail_with
+        self.launched.append((game.id, disc.number))
+        return None if self.untracked else FakeProcess()
+
+    def stop(self, process):
+        self.stopped.append(process)
+        process.returncode = 0
+
+    def change_disc(self, process, game, boot, current, target):
+        self.changes.append((boot.number, current.number, target.number))
+        return self.change_ok
+
+
+class FakeEmulators:
+    def __init__(self):
+        self.by_platform = {"ps1": FakeEmulator(True), "ps2": FakeEmulator(), "pc": FakeEmulator(untracked=True)}
+
+    def for_game(self, game):
+        return self.by_platform[game.platform]
+
+
+class ConsoleTests(unittest.TestCase):
+    def setUp(self):
+        self.emulators = FakeEmulators()
+        self.ps1 = self.emulators.by_platform["ps1"]
+        self.ps2 = self.emulators.by_platform["ps2"]
+        self.notes = []
+        self.watched = []
+        self.discs = []
+        self.console = Console(
+            LIBRARY, self.emulators,
+            discs_in_drives=lambda: self.discs,
+            notify=lambda title, text, level="info": self.notes.append((title, text, level)),
+            watch_process=self.watched.append,
+        )
+
+    def insert(self, label, drive="E:"):
+        self.console.handle(DiscInserted(drive, label))
+
+    def test_known_disc_starts_game(self):
+        self.insert("MGS2")
+        self.assertEqual(self.ps2.launched, [("mgs2", 1)])
+        self.assertEqual(self.console.session.game.id, "mgs2")
+        self.assertEqual(len(self.watched), 1)
+        self.assertEqual(self.notes[-1][0], "Metal Gear Solid 2")
+
+    def test_label_is_case_insensitive(self):
+        self.insert("mgs2")
+        self.assertEqual(self.ps2.launched, [("mgs2", 1)])
+
+    def test_unknown_disc_is_ignored(self):
+        self.insert("WINDOWS_10")
+        self.assertIsNone(self.console.session)
+        self.assertEqual(self.notes, [])
+
+    def test_same_disc_again_does_not_restart(self):
+        self.insert("MGS2")
+        self.insert("MGS2", drive="F:")
+        self.assertEqual(self.ps2.launched, [("mgs2", 1)])
+        self.assertEqual(self.ps2.stopped, [])
+
+    def test_other_game_closes_current_first(self):
+        self.insert("MGS2")
+        first = self.console.session.process
+        self.insert("TEKKEN5")
+        self.assertEqual(self.ps2.stopped, [first])
+        self.assertEqual(self.ps2.launched, [("mgs2", 1), ("tekken5", 1)])
+        self.assertEqual(self.console.session.game.id, "tekken5")
+
+    def test_second_disc_is_swapped_without_restart(self):
+        self.insert("MGS1_DISC1")
+        self.insert("MGS1_DISC2")
+        self.assertEqual(self.ps1.launched, [("mgs1", 1)])
+        self.assertEqual(self.ps1.changes, [(1, 1, 2)])
+        self.assertEqual(self.console.session.disc.number, 2)
+        self.insert("MGS1_DISC1")
+        self.assertEqual(self.ps1.changes, [(1, 1, 2), (1, 2, 1)])
+
+    def test_failed_disc_swap_restarts_from_new_disc(self):
+        self.insert("MGS1_DISC1")
+        self.ps1.change_ok = False
+        self.insert("MGS1_DISC2")
+        self.assertEqual(len(self.ps1.stopped), 1)
+        self.assertEqual(self.ps1.launched, [("mgs1", 1), ("mgs1", 2)])
+        self.assertEqual(self.console.session.boot_disc.number, 2)
+
+    def test_exit_request_closes_game(self):
+        self.insert("MGS2")
+        process = self.console.session.process
+        self.console.handle(ExitRequested("test"))
+        self.assertEqual(self.ps2.stopped, [process])
+        self.assertIsNone(self.console.session)
+
+    def test_exit_request_without_game_does_nothing(self):
+        self.console.handle(ExitRequested("test"))
+        self.assertEqual(self.ps2.stopped, [])
+
+    def test_only_current_game_exit_clears_session(self):
+        self.insert("MGS2")
+        old_id = self.console.session.id
+        self.insert("TEKKEN5")
+        self.console.handle(GameExited(old_id))  # запоздалое сообщение о старой игре
+        self.assertEqual(self.console.session.game.id, "tekken5")
+        self.console.handle(GameExited(self.console.session.id))
+        self.assertIsNone(self.console.session)
+
+    def test_removing_disc_keeps_game_running(self):
+        self.insert("MGS2")
+        self.console.handle(DiscRemoved("E:", "MGS2"))
+        self.assertEqual(self.console.session.game.id, "mgs2")
+
+    def test_launch_error_is_reported(self):
+        self.ps2.fail_with = LaunchError("Не найден образ игры")
+        self.insert("MGS2")
+        self.assertIsNone(self.console.session)
+        self.assertEqual(self.notes[-1][2], "error")
+
+    def test_pc_game_is_not_tracked(self):
+        self.insert("MGS4")
+        self.assertEqual(self.emulators.by_platform["pc"].launched, [("mgs4", 1)])
+        self.assertIsNone(self.console.session)
+
+    def test_launch_from_drive(self):
+        self.discs = [("D:", "SOME_DVD"), ("E:", "TEKKEN5")]
+        self.console.handle(LaunchFromDrive())
+        self.assertEqual(self.ps2.launched, [("tekken5", 1)])
+
+    def test_launch_from_drive_without_disc_warns(self):
+        self.console.handle(LaunchFromDrive())
+        self.assertEqual(self.notes[-1][2], "warning")
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1,0 +1,125 @@
+"""Геймпады: следим за комбинацией выхода из игры (зажать SELECT + START)."""
+
+from __future__ import annotations
+
+import ctypes
+import logging
+import threading
+import time
+from ctypes import wintypes as wt
+from typing import Callable
+
+log = logging.getLogger(__name__)
+
+BUTTON_START = 0x0010
+BUTTON_BACK = 0x0020  # на геймпаде PS2 это SELECT
+EXIT_COMBO = BUTTON_BACK | BUTTON_START
+MAX_PADS = 4
+
+
+class XINPUT_GAMEPAD(ctypes.Structure):
+    _fields_ = [
+        ("wButtons", wt.WORD),
+        ("bLeftTrigger", ctypes.c_ubyte),
+        ("bRightTrigger", ctypes.c_ubyte),
+        ("sThumbLX", ctypes.c_short),
+        ("sThumbLY", ctypes.c_short),
+        ("sThumbRX", ctypes.c_short),
+        ("sThumbRY", ctypes.c_short),
+    ]
+
+
+class XINPUT_STATE(ctypes.Structure):
+    _fields_ = [("dwPacketNumber", wt.DWORD), ("Gamepad", XINPUT_GAMEPAD)]
+
+
+class XInput:
+    """Чтение геймпадов через XInput. Работает, даже когда окно игры активно, а мы в фоне."""
+
+    def __init__(self, dll):
+        self._get_state = dll.XInputGetState
+        self._get_state.argtypes = [wt.DWORD, ctypes.POINTER(XINPUT_STATE)]
+        self._get_state.restype = wt.DWORD
+
+    @classmethod
+    def load(cls) -> "XInput | None":
+        for name in ("xinput1_4", "xinput1_3", "xinput9_1_0"):
+            try:
+                return cls(ctypes.WinDLL(name))
+            except OSError:
+                continue
+        log.warning("XInput не найден — выход из игры с геймпада работать не будет")
+        return None
+
+    def buttons(self, index: int) -> int | None:
+        """Нажатые кнопки геймпада или None, если геймпада с таким номером нет."""
+        state = XINPUT_STATE()
+        if self._get_state(index, ctypes.byref(state)) != 0:
+            return None
+        return state.Gamepad.wButtons
+
+
+class ComboWatcher(threading.Thread):
+    """Если на любом геймпаде зажаты SELECT + START дольше hold секунд — вызываем on_combo."""
+
+    def __init__(
+        self,
+        read_buttons: Callable[[int], int | None] | None,
+        is_active: Callable[[], bool],
+        on_combo: Callable[[], None],
+        hold: float = 1.5,
+        combo: int = EXIT_COMBO,
+        clock: Callable[[], float] = time.monotonic,
+    ):
+        super().__init__(name="ComboWatcher", daemon=True)
+        self._read = read_buttons
+        self._is_active = is_active
+        self._on_combo = on_combo
+        self._hold = hold
+        self._combo = combo
+        self._clock = clock
+        self._stopping = threading.Event()
+        self._held_since: float | None = None
+        self._fired = False
+        self._missing_until = [0.0] * MAX_PADS
+
+    def stop(self) -> None:
+        self._stopping.set()
+
+    def poll_once(self) -> None:
+        """Одна проверка геймпадов (вынесено отдельно, чтобы было удобно тестировать)."""
+        if not self._is_active():
+            self._held_since = None
+            self._fired = False
+            return
+        now = self._clock()
+        pressed = False
+        for index in range(MAX_PADS):
+            if now < self._missing_until[index]:
+                continue  # отсутствующие геймпады опрашиваем редко: так советует Microsoft
+            buttons = self._read(index)
+            if buttons is None:
+                self._missing_until[index] = now + 2.0
+                continue
+            if buttons & self._combo == self._combo:
+                pressed = True
+        if not pressed:
+            self._held_since = None
+            self._fired = False
+            return
+        if self._held_since is None:
+            self._held_since = now
+        if not self._fired and now - self._held_since >= self._hold:
+            self._fired = True
+            log.info("Комбинация выхода на геймпаде")
+            self._on_combo()
+
+    def run(self) -> None:
+        if self._read is None:
+            return
+        while not self._stopping.is_set():
+            try:
+                self.poll_once()
+            except Exception:
+                log.exception("Ошибка опроса геймпадов")
+            self._stopping.wait(0.05 if self._is_active() else 0.5)

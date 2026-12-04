@@ -1,0 +1,16 @@
+__pycache__/
+*.py[cod]
+
+# Образы и игры в репозиторий не кладём
+*.iso
+*.bin
+*.cue
+*.chd
+*.m3u
+
+# Локальный путь к SSD для run_dev.pyw
+dev_root.txt
+
+/build/
+/dist/
+.venv/

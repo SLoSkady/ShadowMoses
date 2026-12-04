@@ -1,0 +1,307 @@
+"""Нужные функции Windows через ctypes, без сторонних библиотек."""
+
+from __future__ import annotations
+
+import ctypes
+import string
+import time
+from ctypes import wintypes as wt
+
+user32 = ctypes.WinDLL("user32", use_last_error=True)
+kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+shell32 = ctypes.WinDLL("shell32", use_last_error=True)
+
+LRESULT = ctypes.c_ssize_t
+WNDPROC = ctypes.WINFUNCTYPE(LRESULT, wt.HWND, wt.UINT, wt.WPARAM, wt.LPARAM)
+WNDENUMPROC = ctypes.WINFUNCTYPE(wt.BOOL, wt.HWND, wt.LPARAM)
+
+# Сообщения окон
+WM_NULL = 0x0000
+WM_DESTROY = 0x0002
+WM_CLOSE = 0x0010
+WM_CONTEXTMENU = 0x007B
+WM_LBUTTONDBLCLK = 0x0203
+WM_RBUTTONUP = 0x0205
+WM_DEVICECHANGE = 0x0219
+WM_APP = 0x8000
+
+# Типы дисков (GetDriveType)
+DRIVE_REMOVABLE = 2
+DRIVE_FIXED = 3
+DRIVE_CDROM = 5
+
+SEM_FAILCRITICALERRORS = 0x0001
+SEM_NOOPENFILEERRORBOX = 0x8000
+ERROR_ALREADY_EXISTS = 183
+
+SW_RESTORE = 9
+INPUT_KEYBOARD = 1
+KEYEVENTF_KEYUP = 0x0002
+MAPVK_VK_TO_VSC = 0
+VK_MENU = 0x12  # Alt
+VK_F13 = 0x7C   # клавиши F13 нет на обычных клавиатурах — удобно для служебных команд
+
+MB_ICONERROR = 0x10
+MB_ICONINFORMATION = 0x40
+MB_SETFOREGROUND = 0x10000
+
+
+class KEYBDINPUT(ctypes.Structure):
+    _fields_ = [
+        ("wVk", wt.WORD),
+        ("wScan", wt.WORD),
+        ("dwFlags", wt.DWORD),
+        ("time", wt.DWORD),
+        ("dwExtraInfo", ctypes.c_size_t),
+    ]
+
+
+class MOUSEINPUT(ctypes.Structure):
+    _fields_ = [
+        ("dx", wt.LONG),
+        ("dy", wt.LONG),
+        ("mouseData", wt.DWORD),
+        ("dwFlags", wt.DWORD),
+        ("time", wt.DWORD),
+        ("dwExtraInfo", ctypes.c_size_t),
+    ]
+
+
+class HARDWAREINPUT(ctypes.Structure):
+    _fields_ = [("uMsg", wt.DWORD), ("wParamL", wt.WORD), ("wParamH", wt.WORD)]
+
+
+class _INPUTUNION(ctypes.Union):
+    _fields_ = [("mi", MOUSEINPUT), ("ki", KEYBDINPUT), ("hi", HARDWAREINPUT)]
+
+
+class INPUT(ctypes.Structure):
+    _fields_ = [("type", wt.DWORD), ("u", _INPUTUNION)]
+
+
+kernel32.GetLogicalDrives.argtypes = []
+kernel32.GetLogicalDrives.restype = wt.DWORD
+kernel32.GetDriveTypeW.argtypes = [wt.LPCWSTR]
+kernel32.GetDriveTypeW.restype = wt.UINT
+kernel32.GetVolumeInformationW.argtypes = [
+    wt.LPCWSTR, wt.LPWSTR, wt.DWORD,
+    ctypes.POINTER(wt.DWORD), ctypes.POINTER(wt.DWORD), ctypes.POINTER(wt.DWORD),
+    wt.LPWSTR, wt.DWORD,
+]
+kernel32.GetVolumeInformationW.restype = wt.BOOL
+kernel32.SetErrorMode.argtypes = [wt.UINT]
+kernel32.SetErrorMode.restype = wt.UINT
+kernel32.CreateMutexW.argtypes = [wt.LPVOID, wt.BOOL, wt.LPCWSTR]
+kernel32.CreateMutexW.restype = wt.HANDLE
+kernel32.CloseHandle.argtypes = [wt.HANDLE]
+kernel32.CloseHandle.restype = wt.BOOL
+kernel32.GetCurrentThreadId.argtypes = []
+kernel32.GetCurrentThreadId.restype = wt.DWORD
+kernel32.GetModuleHandleW.argtypes = [wt.LPCWSTR]
+kernel32.GetModuleHandleW.restype = wt.HMODULE
+
+user32.EnumWindows.argtypes = [WNDENUMPROC, wt.LPARAM]
+user32.EnumWindows.restype = wt.BOOL
+user32.GetWindowThreadProcessId.argtypes = [wt.HWND, ctypes.POINTER(wt.DWORD)]
+user32.GetWindowThreadProcessId.restype = wt.DWORD
+user32.IsWindowVisible.argtypes = [wt.HWND]
+user32.IsWindowVisible.restype = wt.BOOL
+user32.GetClassNameW.argtypes = [wt.HWND, wt.LPWSTR, ctypes.c_int]
+user32.GetClassNameW.restype = ctypes.c_int
+user32.GetWindowTextW.argtypes = [wt.HWND, wt.LPWSTR, ctypes.c_int]
+user32.GetWindowTextW.restype = ctypes.c_int
+user32.PostMessageW.argtypes = [wt.HWND, wt.UINT, wt.WPARAM, wt.LPARAM]
+user32.PostMessageW.restype = wt.BOOL
+user32.GetForegroundWindow.argtypes = []
+user32.GetForegroundWindow.restype = wt.HWND
+user32.SetForegroundWindow.argtypes = [wt.HWND]
+user32.SetForegroundWindow.restype = wt.BOOL
+user32.BringWindowToTop.argtypes = [wt.HWND]
+user32.BringWindowToTop.restype = wt.BOOL
+user32.ShowWindow.argtypes = [wt.HWND, ctypes.c_int]
+user32.ShowWindow.restype = wt.BOOL
+user32.IsIconic.argtypes = [wt.HWND]
+user32.IsIconic.restype = wt.BOOL
+user32.AttachThreadInput.argtypes = [wt.DWORD, wt.DWORD, wt.BOOL]
+user32.AttachThreadInput.restype = wt.BOOL
+user32.SendInput.argtypes = [wt.UINT, ctypes.POINTER(INPUT), ctypes.c_int]
+user32.SendInput.restype = wt.UINT
+user32.MapVirtualKeyW.argtypes = [wt.UINT, wt.UINT]
+user32.MapVirtualKeyW.restype = wt.UINT
+user32.MessageBoxW.argtypes = [wt.HWND, wt.LPCWSTR, wt.LPCWSTR, wt.UINT]
+user32.MessageBoxW.restype = ctypes.c_int
+
+
+def set_quiet_error_mode() -> None:
+    """Не показывать системные окна «Вставьте диск в устройство», когда опрашиваем пустой привод."""
+    kernel32.SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOOPENFILEERRORBOX)
+
+
+def drive_letters(types: set[int]) -> list[str]:
+    """Буквы дисков нужных типов, например {DRIVE_CDROM} → ['E', 'H']."""
+    mask = kernel32.GetLogicalDrives()
+    letters = []
+    for i, letter in enumerate(string.ascii_uppercase):
+        if mask & (1 << i) and kernel32.GetDriveTypeW(f"{letter}:\\") in types:
+            letters.append(letter)
+    return letters
+
+
+def volume_info(letter: str) -> tuple[str, int] | None:
+    """(метка, серийный номер) диска в приводе или None, если диска нет или он ещё раскручивается."""
+    label = ctypes.create_unicode_buffer(261)
+    fs_name = ctypes.create_unicode_buffer(261)
+    serial = wt.DWORD(0)
+    ok = kernel32.GetVolumeInformationW(
+        f"{letter}:\\", label, len(label), ctypes.byref(serial), None, None, fs_name, len(fs_name)
+    )
+    if not ok:
+        return None
+    return label.value, serial.value
+
+
+def windows_of_process(pid: int, visible_only: bool = False) -> list[int]:
+    """Окна верхнего уровня, которые принадлежат процессу."""
+    found: list[int] = []
+
+    def callback(hwnd, _lparam):
+        owner = wt.DWORD(0)
+        user32.GetWindowThreadProcessId(hwnd, ctypes.byref(owner))
+        if owner.value == pid and (not visible_only or user32.IsWindowVisible(hwnd)):
+            found.append(hwnd)
+        return True
+
+    user32.EnumWindows(WNDENUMPROC(callback), 0)
+    return found
+
+
+user32.GetWindowRect.argtypes = [wt.HWND, ctypes.POINTER(wt.RECT)]
+user32.GetWindowRect.restype = wt.BOOL
+
+
+class LASTINPUTINFO(ctypes.Structure):
+    _fields_ = [("cbSize", wt.UINT), ("dwTime", wt.DWORD)]
+
+
+user32.GetLastInputInfo.argtypes = [ctypes.POINTER(LASTINPUTINFO)]
+user32.GetLastInputInfo.restype = wt.BOOL
+kernel32.GetTickCount.argtypes = []
+kernel32.GetTickCount.restype = wt.DWORD
+
+
+def tick_count() -> int:
+    """Миллисекунды с запуска Windows (в тех же единицах, что и last_input_tick)."""
+    return kernel32.GetTickCount()
+
+
+def last_input_tick() -> int:
+    """Когда человек последний раз нажимал клавишу или двигал мышь (геймпад сюда не входит)."""
+    info = LASTINPUTINFO(ctypes.sizeof(LASTINPUTINFO), 0)
+    user32.GetLastInputInfo(ctypes.byref(info))
+    return info.dwTime
+
+
+def tick_diff(later: int, earlier: int) -> int:
+    """Разница тиков с учётом того, что счётчик раз в 49 дней обнуляется."""
+    diff = (later - earlier) & 0xFFFFFFFF
+    return diff - 0x100000000 if diff >= 0x80000000 else diff
+
+
+def window_area(hwnd) -> int:
+    rect = wt.RECT()
+    if not user32.GetWindowRect(hwnd, ctypes.byref(rect)):
+        return 0
+    return max(0, rect.right - rect.left) * max(0, rect.bottom - rect.top)
+
+
+def foreground_window() -> tuple[int, int, str]:
+    """(окно, pid процесса, заголовок) активного сейчас окна."""
+    hwnd = user32.GetForegroundWindow() or 0
+    pid = wt.DWORD(0)
+    if hwnd:
+        user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+    return hwnd, pid.value, window_title(hwnd) if hwnd else ""
+
+
+def class_name(hwnd) -> str:
+    buf = ctypes.create_unicode_buffer(256)
+    user32.GetClassNameW(hwnd, buf, len(buf))
+    return buf.value
+
+
+def window_title(hwnd) -> str:
+    buf = ctypes.create_unicode_buffer(512)
+    user32.GetWindowTextW(hwnd, buf, len(buf))
+    return buf.value
+
+
+def post_close(hwnd) -> bool:
+    """Вежливо попросить окно закрыться (как нажатие на крестик)."""
+    return bool(user32.PostMessageW(hwnd, WM_CLOSE, 0, 0))
+
+
+def _key(vk: int, up: bool) -> INPUT:
+    item = INPUT()
+    item.type = INPUT_KEYBOARD
+    item.u.ki = KEYBDINPUT(vk, user32.MapVirtualKeyW(vk, MAPVK_VK_TO_VSC), KEYEVENTF_KEYUP if up else 0, 0, 0)
+    return item
+
+
+def _send(*items: INPUT) -> int:
+    array = (INPUT * len(items))(*items)
+    return user32.SendInput(len(items), array, ctypes.sizeof(INPUT))
+
+
+def press_key(vk: int, hold: float = 0.08) -> None:
+    """Нажать и отпустить клавишу. Нажатие получит активное окно."""
+    _send(_key(vk, up=False))
+    time.sleep(hold)
+    _send(_key(vk, up=True))
+
+
+def force_foreground(hwnd) -> bool:
+    """Вывести окно на передний план.
+
+    Windows не даёт фоновой программе забирать фокус, поэтому используем два известных
+    обходных пути: «прицепиться» к активному окну и, если не вышло, коротко «нажать» Alt.
+    """
+    if not hwnd:
+        return False
+    if user32.IsIconic(hwnd):
+        user32.ShowWindow(hwnd, SW_RESTORE)
+    foreground = user32.GetForegroundWindow()
+    if foreground == hwnd:
+        return True
+    my_thread = kernel32.GetCurrentThreadId()
+    fg_thread = user32.GetWindowThreadProcessId(foreground, None) if foreground else 0
+    attached = bool(fg_thread and fg_thread != my_thread and user32.AttachThreadInput(my_thread, fg_thread, True))
+    try:
+        user32.BringWindowToTop(hwnd)
+        user32.SetForegroundWindow(hwnd)
+    finally:
+        if attached:
+            user32.AttachThreadInput(my_thread, fg_thread, False)
+    if user32.GetForegroundWindow() == hwnd:
+        return True
+    _send(_key(VK_MENU, up=False))
+    user32.SetForegroundWindow(hwnd)
+    _send(_key(VK_MENU, up=True))
+    return user32.GetForegroundWindow() == hwnd
+
+
+def message_box(text: str, title: str = "Shadow Moses", error: bool = False) -> None:
+    flags = (MB_ICONERROR if error else MB_ICONINFORMATION) | MB_SETFOREGROUND
+    user32.MessageBoxW(None, text, title, flags)
+
+
+class SingleInstance:
+    """Не даёт запустить программу второй раз (иначе две копии будут запускать игры одновременно)."""
+
+    def __init__(self, name: str):
+        self._handle = kernel32.CreateMutexW(None, False, name)
+        self.already_running = ctypes.get_last_error() == ERROR_ALREADY_EXISTS
+
+    def release(self) -> None:
+        if self._handle:
+            kernel32.CloseHandle(self._handle)
+            self._handle = None

@@ -1,0 +1,31 @@
+{
+  "version": 1,
+  "games": [
+    {
+      "id": "mgs1",
+      "title": "Metal Gear Solid",
+      "platform": "ps1",
+      "discs": [
+        { "label": "MGS1_DISC1", "image": "Games/PS1/Metal Gear Solid (RU)/mgs_cd1.cue" },
+        { "label": "MGS1_DISC2", "image": "Games/PS1/Metal Gear Solid (RU)/mgs_cd2.cue" }
+      ]
+    },
+    {
+      "id": "mgs2",
+      "title": "Metal Gear Solid 2: Sons of Liberty",
+      "platform": "ps2",
+      "discs": [
+        { "label": "MGS2", "image": "Games/PS2/Metal Gear Solid 2 - Sons of Liberty (RU v1.1).iso" }
+      ]
+    },
+    {
+      "id": "mgs4",
+      "title": "Metal Gear Solid 4: Guns of the Patriots",
+      "platform": "pc",
+      "command": "steam://rungameid/APPID",
+      "discs": [
+        { "label": "MGS4" }
+      ]
+    }
+  ]
+}

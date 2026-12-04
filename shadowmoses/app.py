@@ -1,0 +1,149 @@
+"""Точка входа: собирает все части вместе и запускает программу."""
+
+from __future__ import annotations
+
+import argparse
+import logging
+import os
+import sys
+import threading
+from logging.handlers import RotatingFileHandler
+from pathlib import Path
+
+from . import APP_NAME, __version__, winapi
+from .console import Console, DiscInserted, DiscRemoved, ExitRequested, LaunchFromDrive
+from .drives import DriveWatcher
+from .emulators import Emulators
+from .gamepad import ComboWatcher, XInput
+from .library import Library, LibraryError
+from .paths import Layout, RootNotFound, find_root
+from .tray import TrayWindow
+
+log = logging.getLogger("shadowmoses")
+
+ICON_PATH = Path(__file__).with_name("assets") / "console.ico"
+MUTEX_NAME = "Local\\ShadowMoses.Console"
+
+MENU_TITLE = 1000
+MENU_LAUNCH = 1001
+MENU_CLOSE_GAME = 1002
+MENU_LOG = 1003
+MENU_QUIT = 1099
+
+
+def parse_args(argv: list[str] | None) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(prog="shadowmoses", description=f"{APP_NAME}: вставил диск — запустилась игра")
+    parser.add_argument("--root", help="папка SSD (где лежит System\\library.json); обычно находится сама")
+    parser.add_argument("--dry-run", action="store_true", help="ничего не запускать, только писать в журнал")
+    parser.add_argument("--debug", action="store_true", help="подробный журнал и вывод в консоль")
+    parser.add_argument("--quit-after", type=float, metavar="СЕК", help="выйти через N секунд (для проверок)")
+    return parser.parse_args(argv)
+
+
+def setup_logging(folder: Path, debug: bool) -> Path:
+    folder.mkdir(parents=True, exist_ok=True)
+    log_file = folder / "shadowmoses.log"
+    handler = RotatingFileHandler(log_file, maxBytes=1_000_000, backupCount=3, encoding="utf-8")
+    handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)-7s %(name)s: %(message)s"))
+    root = logging.getLogger()
+    root.setLevel(logging.DEBUG if debug else logging.INFO)
+    root.addHandler(handler)
+    if debug and sys.stderr is not None:
+        root.addHandler(logging.StreamHandler())
+    return log_file
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = parse_args(argv)
+    winapi.set_quiet_error_mode()
+
+    instance = winapi.SingleInstance(MUTEX_NAME)
+    if instance.already_running:
+        return 0  # программа уже работает в трее — вторая копия не нужна
+
+    try:
+        root = find_root(args.root)
+    except RootNotFound as e:
+        winapi.message_box(str(e), error=True)
+        return 2
+
+    layout = Layout(root)
+    log_file = setup_logging(layout.logs, args.debug)
+    log.info("%s %s запущен, SSD: %s%s", APP_NAME, __version__, root, " (проверочный режим)" if args.dry_run else "")
+
+    try:
+        library = Library.load(layout.library_file, root)
+    except LibraryError as e:
+        log.error("%s", e)
+        winapi.message_box(f"Ошибка в списке игр:\n{e}", error=True)
+        return 3
+    log.info("Игр в библиотеке: %d", len(library.games))
+    for path in library.missing_files():
+        log.warning("Нет файла образа: %s", path)
+
+    emulators = Emulators(layout, dry_run=args.dry_run)
+    emulators.prepare_all()
+
+    watcher: DriveWatcher | None = None
+    console = Console(
+        library,
+        emulators,
+        discs_in_drives=lambda: [(d.drive, d.label) for d in watcher.snapshot()] if watcher else [],
+    )
+    watcher = DriveWatcher(
+        on_insert=lambda d: console.post(DiscInserted(d.drive, d.label)),
+        on_remove=lambda d: console.post(DiscRemoved(d.drive, d.label)),
+    )
+    xinput = XInput.load()
+    combo = ComboWatcher(
+        xinput.buttons if xinput else None,
+        is_active=lambda: console.is_running,
+        on_combo=lambda: console.post(ExitRequested("геймпад: SELECT + START")),
+    )
+
+    def build_menu():
+        session = console.session
+        disc = console.known_disc()
+        items = [(MENU_TITLE, f"{APP_NAME} {__version__}", False), None]
+        if session is not None:
+            items.append((MENU_CLOSE_GAME, f"Закрыть игру: {session.game.title}", True))
+        launch_text = f"Запустить диск: {disc[1].title}" if disc else "Запустить диск (в приводе нет диска)"
+        items.append((MENU_LAUNCH, launch_text, disc is not None))
+        items += [None, (MENU_LOG, "Открыть журнал", True), (MENU_QUIT, "Выход", True)]
+        return items
+
+    def on_command(command: int) -> None:
+        if command == MENU_LAUNCH:
+            console.post(LaunchFromDrive())
+        elif command == MENU_CLOSE_GAME:
+            console.post(ExitRequested("меню"))
+        elif command == MENU_LOG:
+            os.startfile(log_file)
+        elif command == MENU_QUIT:
+            tray.close()
+
+    tray = TrayWindow(
+        tooltip=APP_NAME,
+        icon_path=ICON_PATH,
+        on_device_change=lambda: watcher.wake(),
+        build_menu=build_menu,
+        on_command=on_command,
+        on_double_click=lambda: console.post(LaunchFromDrive()),
+    )
+    console.notify = tray.notify
+
+    console.start()
+    watcher.start()
+    combo.start()
+    if args.quit_after:
+        threading.Timer(args.quit_after, tray.close).start()
+
+    try:
+        tray.run()
+    finally:
+        log.info("Выход")
+        combo.stop()
+        watcher.stop()
+        console.stop()
+        instance.release()
+    return 0

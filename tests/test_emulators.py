@@ -1,0 +1,102 @@
+import tempfile
+import unittest
+from pathlib import Path
+
+from shadowmoses.emulators import PS2_BIOS_SIZE, DryRunProcess, DuckStation, LaunchError, Pcsx2
+from shadowmoses.library import Library
+from shadowmoses.paths import Layout
+
+
+class EmulatorTests(unittest.TestCase):
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self._tmp.name)
+        self.layout = Layout(self.root)
+        for name in ("PCSX2", "DuckStation"):
+            bios = self.root / "Emulators" / name / "bios"
+            bios.mkdir(parents=True)
+            (bios / "readme.txt").write_text("не BIOS")
+            (bios / "scph70004.bin").write_bytes(b"\0" * PS2_BIOS_SIZE)
+        (self.root / "Emulators/PCSX2/pcsx2-qt.exe").write_bytes(b"")
+        (self.root / "Emulators/DuckStation/duckstation-qt-x64-ReleaseLTCG.exe").write_bytes(b"")
+        games = self.root / "Games"
+        games.mkdir()
+        for name in ("d1.cue", "d2.cue", "mgs2.iso"):
+            (games / name).write_bytes(b"x")
+        self.library = Library.from_dict({"games": [
+            {"id": "mgs1", "title": "MGS", "platform": "ps1",
+             "discs": [{"label": "MGS1_DISC1", "image": "Games/d1.cue"}, {"label": "MGS1_DISC2", "image": "Games/d2.cue"}]},
+            {"id": "mgs2", "title": "MGS2", "platform": "ps2", "discs": [{"label": "MGS2", "image": "Games/mgs2.iso"}]},
+            {"id": "gone", "title": "Gone", "platform": "ps2", "discs": [{"label": "GONE", "image": "Games/gone.iso"}]},
+        ]}, self.root)
+
+    def tearDown(self):
+        self._tmp.cleanup()
+
+    def test_pcsx2_prepare_sets_bios_and_quiet_mode(self):
+        ini = self.root / "Emulators/PCSX2/inis/PCSX2.ini"
+        ini.parent.mkdir()
+        ini.write_text("[UI]\nSettingsVersion = 1\nConfirmShutdown = true\n\n[Filenames]\nBIOS = \n", encoding="utf-8")
+        Pcsx2(self.layout).prepare()
+        text = ini.read_text(encoding="utf-8")
+        self.assertIn("ConfirmShutdown = false", text)
+        self.assertIn("SetupWizardIncomplete = false", text)
+        self.assertIn("BIOS = scph70004.bin", text)
+        self.assertIn("[AutoUpdater]\nCheckAtStartup = false", text)
+
+    def test_pcsx2_new_settings_file_gets_version(self):
+        Pcsx2(self.layout).prepare()
+        text = (self.root / "Emulators/PCSX2/inis/PCSX2.ini").read_text(encoding="utf-8")
+        self.assertTrue(text.startswith("[UI]\nSettingsVersion = 1\n"))
+
+    def test_duckstation_prepare(self):
+        DuckStation(self.layout).prepare()
+        text = (self.root / "Emulators/DuckStation/settings.ini").read_text(encoding="utf-8")
+        for line in ("PathNTSCU = scph70004.bin", "PathPAL = scph70004.bin", "PatchFastBoot = true",
+                     "SwitchToNextDisc = Keyboard/F13", "SaveStateOnExit = false"):
+            self.assertIn(line, text)
+
+    def test_playlist_starts_with_inserted_disc(self):
+        game, disc2 = self.library.lookup("MGS1_DISC2")
+        command = DuckStation(self.layout).command(game, disc2)
+        self.assertEqual(command[1:4], ["-nogui", "-fullscreen", "--"])
+        playlist = Path(command[-1])
+        self.assertEqual(playlist, self.layout.runtime / "mgs1.m3u")
+        lines = playlist.read_text(encoding="utf-8").splitlines()
+        self.assertEqual(lines, [str(self.root / "Games/d2.cue"), str(self.root / "Games/d1.cue")])
+
+    def test_pcsx2_command(self):
+        game, disc = self.library.lookup("MGS2")
+        command = Pcsx2(self.layout).command(game, disc)
+        self.assertEqual(command[1:], ["-nogui", "-fullscreen", "--", str(self.root / "Games/mgs2.iso")])
+
+    def test_dry_run_launch_and_stop(self):
+        game, disc = self.library.lookup("MGS2")
+        emulator = Pcsx2(self.layout, dry_run=True)
+        process = emulator.launch(game, disc)
+        self.assertIsInstance(process, DryRunProcess)
+        self.assertIsNone(process.poll())
+        emulator.stop(process)
+        self.assertEqual(process.poll(), 0)
+
+    def test_missing_image_is_reported(self):
+        game, disc = self.library.lookup("GONE")
+        with self.assertRaisesRegex(LaunchError, "образ"):
+            Pcsx2(self.layout, dry_run=True).launch(game, disc)
+
+    def test_missing_emulator_is_reported(self):
+        (self.root / "Emulators/PCSX2/pcsx2-qt.exe").unlink()
+        game, disc = self.library.lookup("MGS2")
+        with self.assertRaisesRegex(LaunchError, "эмулятор"):
+            Pcsx2(self.layout, dry_run=True).launch(game, disc)
+
+    def test_disc_change_in_dry_run(self):
+        game, disc1 = self.library.lookup("MGS1_DISC1")
+        _, disc2 = self.library.lookup("MGS1_DISC2")
+        emulator = DuckStation(self.layout, dry_run=True)
+        process = emulator.launch(game, disc1)
+        self.assertTrue(emulator.change_disc(process, game, disc1, disc1, disc2))
+
+
+if __name__ == "__main__":
+    unittest.main()
