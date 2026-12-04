@@ -18,6 +18,7 @@ from .emulators import NORMAL_PORTS, Emulators
 from .gamepad import SWAP_COMBO, ComboWatcher, XInput
 from .library import Library, LibraryError
 from .paths import Layout, RootMonitor, RootNotFound, find_root
+from .splash import Splash
 from .tray import TrayWindow
 
 log = logging.getLogger("shadowmoses")
@@ -168,6 +169,7 @@ def main(argv: list[str] | None = None) -> int:
     console.notify = tray.notify
     # Окно «Автозапуск» Windows убираем только для дисков консоли.
     autoplay = AutoPlayBlocker(should_cancel=lambda path, label: library.lookup(label) is not None)
+    splash = Splash()
 
     console.start()
     watcher.start()
@@ -181,10 +183,13 @@ def main(argv: list[str] | None = None) -> int:
 
     try:
         autoplay.start()  # в этом же потоке крутится цикл сообщений значка в трее — так нужно для COM
+        if splash.create():  # окно заставки тоже живёт в главном потоке
+            emulators.use_splash(splash)
         tray.run()
     finally:
         log.info("Выход (код %d)", exit_code)
         autoplay.stop()
+        splash.destroy()
         monitor.stop()
         swap_combo.stop()
         combo.stop()

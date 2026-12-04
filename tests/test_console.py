@@ -38,13 +38,17 @@ class FakeEmulator:
         self.untracked = untracked
         self.state = "resume.sav"
         self.launch_args = []
+        self.splashes = []
         self.change_ok = True
         self.fail_with = None
         self.launched = []
         self.stopped = []
         self.changes = []
 
-    def launch(self, game, disc, ports=(0, 1), state=None):
+    def show_splash(self, title, note=""):
+        self.splashes.append((title, note))
+
+    def launch(self, game, disc, ports=(0, 1), state=None, note=""):
         if self.fail_with:
             raise self.fail_with
         self.launched.append((game.id, disc.number))
@@ -199,6 +203,7 @@ class SwapPortsTests(ConsoleTests.__base__):
         self.assertEqual(self.console.session.ports, (None, 0))
         self.assertNotEqual(self.console.session.id, first.id)
         self.assertEqual(self.notes[-1][1], "Геймпад в порту 2")
+        self.assertEqual(self.ps1.splashes, [("Metal Gear Solid", "Геймпад в порту 2")])
         self.console.handle(GameExited(first.id))  # старый процесс закрылся — игра продолжается
         self.assertIsNotNone(self.console.session)
         self.console.handle(SwapPorts("тест"))

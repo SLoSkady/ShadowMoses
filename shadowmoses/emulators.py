@@ -112,6 +112,15 @@ class Emulator:
     def __init__(self, layout: Layout, dry_run: bool = False):
         self.layout = layout
         self.dry_run = dry_run
+        self.splash = None  # заставка «кодек» на время запуска (splash.Splash), если есть
+
+    def show_splash(self, title: str, note: str = "Загрузка…") -> None:
+        if self.splash is not None and not self.dry_run:
+            self.splash.show(title, note)
+
+    def hide_splash(self) -> None:
+        if self.splash is not None:
+            self.splash.hide()
 
     @property
     def folder(self) -> Path:
@@ -152,8 +161,9 @@ class Emulator:
         if ini.save():
             log.info("Обновлены настройки %s: %s", self.name, path)
 
-    def launch(self, game: Game, disc: Disc, ports: Ports = NORMAL_PORTS, state: Path | None = None):
-        """Запустить игру; state — продолжить с сохранённого момента."""
+    def launch(self, game: Game, disc: Disc, ports: Ports = NORMAL_PORTS, state: Path | None = None,
+               note: str = "Загрузка…"):
+        """Запустить игру; state — продолжить с сохранённого момента, note — подпись на заставке."""
         exe = self.exe()
         if not exe.is_file():
             raise LaunchError(f"Не найден эмулятор {self.name}: {exe}")
@@ -164,7 +174,12 @@ class Emulator:
         log.info("Запуск %s: %s", self.name, subprocess.list2cmdline(cmd))
         if self.dry_run:
             return DryRunProcess(cmd)
-        process = subprocess.Popen(cmd, cwd=str(exe.parent))
+        self.show_splash(game.title, note)
+        try:
+            process = subprocess.Popen(cmd, cwd=str(exe.parent))
+        except OSError:
+            self.hide_splash()
+            raise
         threading.Thread(target=self._bring_to_front, args=(process,), name=f"{self.name}-front", daemon=True).start()
         return process
 
@@ -179,7 +194,13 @@ class Emulator:
                 return None
             time.sleep(0.2)
 
-    def _bring_to_front(self, process, limit: float = 30.0, settle: float = 5.0) -> None:
+    def _bring_to_front(self, process, limit: float = 30.0, settle: float = 5.0, reveal: float = 1.5) -> None:
+        try:
+            self._hold_front(process, limit, settle, reveal)
+        finally:
+            self.hide_splash()
+
+    def _hold_front(self, process, limit: float, settle: float, reveal: float) -> None:
         """Вывести окно игры вперёд и подержать, пока оно не простоит активным settle секунд.
 
         При запуске эмулятор может пересоздать окно (переход на весь экран), и Windows
@@ -197,6 +218,8 @@ class Emulator:
                     if gained_tick is None:
                         gained_tick = winapi.tick_count()
                     held_since = held_since or time.monotonic()
+                    if time.monotonic() - held_since >= reveal:
+                        self.hide_splash()  # окно игры уже на весь экран — заставку можно убрать
                     if time.monotonic() - held_since >= settle:
                         log.info("Окно %s впереди (через %.1f с после запуска)", self.name, time.monotonic() - start)
                         return
@@ -365,7 +388,8 @@ class PcLauncher(Emulator):
 
     name = "ПК"
 
-    def launch(self, game: Game, disc: Disc, ports: Ports = NORMAL_PORTS, state: Path | None = None):
+    def launch(self, game: Game, disc: Disc, ports: Ports = NORMAL_PORTS, state: Path | None = None,
+               note: str = ""):
         command = os.path.expandvars(game.command or "")
         log.info("Запуск ПК-игры %s: %s", game.title, command)
         if self.dry_run:
@@ -398,6 +422,10 @@ class Emulators:
 
     def for_game(self, game: Game) -> Emulator:
         return self._by_platform[game.platform]
+
+    def use_splash(self, splash) -> None:
+        for emulator in self._by_platform.values():
+            emulator.splash = splash
 
     def prepare_all(self) -> None:
         for emulator in self._by_platform.values():

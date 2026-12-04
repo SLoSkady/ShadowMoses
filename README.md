@@ -25,6 +25,8 @@ put a disc in the tray, and the matching game starts from an SSD in an emulator,
   the tray menu.
 - The Windows AutoPlay window does not pop up for the console's discs. Other discs and flash drives
   work as usual.
+- While a game is starting, the screen shows a codec-style splash: the 140.85 frequency on a green
+  seven-segment display and the game's title. The desktop never flashes between games.
 - A disc that is already in the drive when the program starts does not launch anything (otherwise the
   game would start every time the PC boots). Double-click the tray icon to launch it.
 
@@ -134,6 +136,19 @@ Before every launch the program sets the following and leaves everything else al
   back it keeps the controller ports from the settings. This is what lets the program move the gamepad
   to another port in the middle of a game.
 
+## Psycho Mantis and the memory card
+
+In Metal Gear Solid, Psycho Mantis "reads" the memory card and comments on the other Konami games you
+have played. He only looks for the game codes in the file names, so a prop save is enough:
+
+```
+py tools\konami_saves.py --card "<SSD>\Emulators\DuckStation\memcards\Metal Gear Solid (USA)_1.mcd"
+```
+
+This adds Castlevania: Symphony of the Night, Suikoden and Silent Hill "saves" (header and icon only, no
+game data). The codes come from the table inside Metal Gear Solid itself. A backup of the card is kept
+as `.bak`.
+
 ## Running during development
 
 ```
@@ -163,6 +178,7 @@ py -m unittest discover -s tests -t .
 | `shadowmoses/gamepad.py` | the SELECT + START combination through XInput |
 | `shadowmoses/tray.py` | tray icon, menu, notifications, Windows device messages |
 | `shadowmoses/autoplay.py` | hides the Windows AutoPlay window for the console's discs (`IQueryCancelAutoPlay`) |
+| `shadowmoses/splash.py` | the codec-style splash screen shown while a game starts |
 | `shadowmoses/library.py` | reads and validates `library.json` |
 | `shadowmoses/inifile.py` | careful edits of the emulators' ini files |
 | `shadowmoses/discimage.py` | builds the ISO images of the key discs |
@@ -171,6 +187,7 @@ py -m unittest discover -s tests -t .
 | `shadowmoses/launcher.py` | the launcher: waits for the SSD and starts the program from it |
 | `shadowmoses/winapi.py` | Windows functions through ctypes |
 | `tools/deploy.py` | builds the portable version on the SSD |
+| `tools/konami_saves.py` | puts saves of other Konami games on the Metal Gear Solid memory card |
 
 No third-party libraries: only the Python 3.12 standard library.
 
@@ -178,8 +195,7 @@ No third-party libraries: only the Python 3.12 standard library.
 
 - Physical ports: a gamepad plugged into the right port of the console becomes player 2 by itself
   (the program will tell the ports apart by their place on the console's USB hub).
-- Saves of other Konami games on the Metal Gear Solid memory card, so Psycho Mantis has something to read.
-- A RESET button and a power LED on an RP2040-Zero, a codec-style splash screen, a "20 in 1" menu.
+- A RESET button and a power LED on an RP2040-Zero, a "20 in 1" menu.
 
 ## How this was made
 

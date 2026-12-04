@@ -203,13 +203,16 @@ class Console:
             return
         ports = self.next_ports(session.ports)
         log.info("Переставляю геймпад (%s): порты %s -> %s", event.source, session.ports, ports)
+        port = 2 if ports != NORMAL_PORTS else 1
+        note = f"Геймпад в порту {port}"
+        emulator.show_splash(session.game.title, note)  # закрываем экран, пока эмулятор перезапускается
         started = time.time()
         self._stop_session()  # эмулятор при закрытии запоминает момент игры
         state = emulator.resume_state(since=started)
         if state is None:
             log.warning("Эмулятор не сохранил момент игры — игра начнётся заново")
         try:
-            process = emulator.launch(session.game, session.disc, ports=ports, state=state)
+            process = emulator.launch(session.game, session.disc, ports=ports, state=state, note=note)
         except (LaunchError, OSError) as e:
             log.error("Не удалось перезапустить %s: %s", session.game.title, e)
             self.notify("Не удалось перезапустить игру", str(e), "error")
@@ -218,8 +221,7 @@ class Console:
             next(self._ids), session.game, session.disc, session.disc, emulator, process, ports
         )
         self._watch_process(self._session)
-        port = 2 if ports[0] is None or ports[0] != NORMAL_PORTS[0] else 1
-        self.notify(session.game.title, f"Геймпад в порту {port}", "info")
+        self.notify(session.game.title, note, "info")
 
     # --- запуск и остановка --------------------------------------------------
 
