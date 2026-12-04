@@ -56,6 +56,28 @@ class EmulatorTests(unittest.TestCase):
                      "SwitchToNextDisc = Keyboard/F13", "SaveStateOnExit = false"):
             self.assertIn(line, text)
 
+    def test_gamepads_are_bound_and_keyboard_is_kept(self):
+        ini = self.root / "Emulators/PCSX2/inis/PCSX2.ini"
+        ini.parent.mkdir()
+        ini.write_text("[Pad1]\nType = DualShock2\nCross = Keyboard/K\n\n[Pad2]\nType = None\n", encoding="utf-8")
+        Pcsx2(self.layout).prepare()
+        text = ini.read_text(encoding="utf-8")
+        self.assertIn("Cross = Keyboard/K\nCross = SDL-0/FaceSouth\n", text)
+        self.assertIn("[Pad2]\nType = DualShock2\n", text)
+        self.assertIn("Cross = SDL-1/FaceSouth", text)
+        self.assertIn("L2 = SDL-0/+LeftTrigger", text)
+        self.assertIn("LUp = SDL-0/-LeftY", text)
+        self.assertNotIn("Analog", text)
+        before = ini.read_bytes()
+        Pcsx2(self.layout).prepare()  # второй раз ничего не меняется
+        self.assertEqual(ini.read_bytes(), before)
+
+        DuckStation(self.layout).prepare()
+        duck = (self.root / "Emulators/DuckStation/settings.ini").read_text(encoding="utf-8")
+        for line in ("Type = AnalogController", "Cross = SDL-0/A", "Triangle = SDL-0/Y", "Select = SDL-0/Back",
+                     "Cross = SDL-1/A", "LargeMotor = SDL-0/LargeMotor"):
+            self.assertIn(line, duck)
+
     def test_playlist_starts_with_inserted_disc(self):
         game, disc2 = self.library.lookup("MGS1_DISC2")
         command = DuckStation(self.layout).command(game, disc2)

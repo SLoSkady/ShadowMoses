@@ -78,6 +78,47 @@ class IniFile:
         self._changed = True
         return True
 
+    def get_list(self, section: str, key: str) -> list[str]:
+        """Все значения ключа: эмуляторы пишут несколько привязок одной кнопки отдельными строками."""
+        found = self._section_range(section)
+        if found is None:
+            return []
+        values = []
+        for i in range(*found):
+            match = _KEY.match(self._lines[i])
+            if match and match.group("key").strip() == key:
+                values.append(match.group("value").strip())
+        return values
+
+    def set_list(self, section: str, key: str, values: list[str]) -> bool:
+        """Записать ключ несколькими строками (по одной на значение). True, если что-то изменилось."""
+        values = [str(v) for v in values]
+        found = self._section_range(section)
+        if found is None:
+            if self._lines and self._lines[-1].strip():
+                self._lines.append("")
+            self._lines += [f"[{section}]", *(f"{key} = {v}" for v in values)]
+            self._changed = True
+            return True
+        start, end = found
+        positions = []
+        last_content = start - 1
+        for i in range(start, end):
+            match = _KEY.match(self._lines[i])
+            if match and match.group("key").strip() == key:
+                positions.append(i)
+            if self._lines[i].strip():
+                last_content = i
+        current = [_KEY.match(self._lines[i]).group("value").strip() for i in positions]
+        if current == values:
+            return False
+        insert_at = positions[0] if positions else last_content + 1
+        for i in reversed(positions):
+            del self._lines[i]
+        self._lines[insert_at:insert_at] = [f"{key} = {v}" for v in values]
+        self._changed = True
+        return True
+
     def save(self) -> bool:
         """Сохранить, только если были изменения. Пишем через временный файл, чтобы не испортить настройки."""
         if not self._changed:

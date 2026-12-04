@@ -20,6 +20,32 @@ PS2_BIOS_SIZE = 4 * 1024 * 1024
 
 Setting = tuple[str, str, object]  # (секция, ключ, значение)
 
+# Привязка геймпадов: кнопка контроллера PlayStation в эмуляторе → кнопка геймпада в SDL.
+# Названия взяты из исходников эмуляторов: PCSX2 зовёт крестик FaceSouth, DuckStation — A.
+# Кнопку Analog не привязываем: случайное нажатие выключало бы стики в игре.
+_PAD_COMMON = {
+    "Up": "DPadUp", "Right": "DPadRight", "Down": "DPadDown", "Left": "DPadLeft",
+    "Select": "Back", "Start": "Start",
+    "L1": "LeftShoulder", "R1": "RightShoulder", "L2": "+LeftTrigger", "R2": "+RightTrigger",
+    "L3": "LeftStick", "R3": "RightStick",
+    "LUp": "-LeftY", "LDown": "+LeftY", "LLeft": "-LeftX", "LRight": "+LeftX",
+    "RUp": "-RightY", "RDown": "+RightY", "RLeft": "-RightX", "RRight": "+RightX",
+    "LargeMotor": "LargeMotor", "SmallMotor": "SmallMotor",  # вибрация
+}
+PCSX2_PAD = {**_PAD_COMMON, "Cross": "FaceSouth", "Circle": "FaceEast", "Square": "FaceWest", "Triangle": "FaceNorth"}
+DUCKSTATION_PAD = {**_PAD_COMMON, "Cross": "A", "Circle": "B", "Square": "X", "Triangle": "Y"}
+PLAYERS = 2
+
+
+def bind_pads(ini: IniFile, pad_type: str, mapping: dict[str, str], players: int = PLAYERS) -> None:
+    """Игрок 1 = первый геймпад (SDL-0), игрок 2 = второй (SDL-1). Привязки клавиатуры остаются."""
+    for player in range(1, players + 1):
+        section = f"Pad{player}"
+        ini.set(section, "Type", pad_type)
+        for control, button in mapping.items():
+            keep = [v for v in ini.get_list(section, control) if not v.startswith("SDL-")]
+            ini.set_list(section, control, keep + [f"SDL-{player - 1}/{button}"])
+
 
 class LaunchError(Exception):
     """Понятное человеку сообщение о том, почему игра не запустилась."""
@@ -93,6 +119,9 @@ class Emulator:
     def change_disc(self, process, game: Game, boot: Disc, current: Disc, target: Disc) -> bool:
         return False
 
+    def configure_pads(self, ini: IniFile) -> None:
+        """Привязать геймпады (у каждого эмулятора свои названия кнопок)."""
+
     def prepare(self) -> None:
         """Выставить нужные настройки эмулятора (каждый раз перед запуском — вдруг кто-то поменял)."""
         path = self.ini_path()
@@ -102,6 +131,7 @@ class Emulator:
         ini = IniFile.load(path)
         for section, key, value in [*(self.new_ini_settings if is_new else []), *self.settings, *self.extra_settings()]:
             ini.set(section, key, value)
+        self.configure_pads(ini)
         if ini.save():
             log.info("Обновлены настройки %s: %s", self.name, path)
 
@@ -216,6 +246,9 @@ class Pcsx2(Emulator):
     def extra_settings(self) -> list[Setting]:
         return [("Filenames", "BIOS", find_bios(self.folder / "bios"))]
 
+    def configure_pads(self, ini: IniFile) -> None:
+        bind_pads(ini, "DualShock2", PCSX2_PAD)
+
     def command(self, game: Game, disc: Disc) -> list[str]:
         # -nogui: только окно игры, без главного окна; когда игру закрывают, PCSX2 сам выходит.
         return [str(self.exe()), "-nogui", "-fullscreen", "--", str(disc.image)]
@@ -253,6 +286,9 @@ class DuckStation(Emulator):
     def extra_settings(self) -> list[Setting]:
         bios = find_bios(self.folder / "bios")
         return [("BIOS", "PathNTSCU", bios), ("BIOS", "PathNTSCJ", bios), ("BIOS", "PathPAL", bios)]
+
+    def configure_pads(self, ini: IniFile) -> None:
+        bind_pads(ini, "AnalogController", DUCKSTATION_PAD)
 
     @staticmethod
     def playlist_order(game: Game, boot: Disc) -> list[Disc]:

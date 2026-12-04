@@ -64,6 +64,21 @@ class IniFileTests(unittest.TestCase):
         self.assertIn(b"Theme = light\r\n", data)
         self.assertNotIn(b"\n\n", data.replace(b"\r\n", b"#"))
 
+    def test_lists(self):
+        self.path.write_text("[Pad1]\nType = X\nCross = Keyboard/K\nCross = SDL-0/A\nUp = Keyboard/Up\n", encoding="utf-8")
+        ini = IniFile.load(self.path)
+        self.assertEqual(ini.get_list("Pad1", "Cross"), ["Keyboard/K", "SDL-0/A"])
+        self.assertFalse(ini.set_list("Pad1", "Cross", ["Keyboard/K", "SDL-0/A"]))
+        self.assertTrue(ini.set_list("Pad1", "Cross", ["SDL-0/FaceSouth"]))
+        self.assertTrue(ini.set_list("Pad1", "Square", ["Keyboard/J", "SDL-0/X"]))
+        self.assertTrue(ini.set_list("Pad2", "Cross", ["SDL-1/A"]))
+        ini.save()
+        self.assertEqual(
+            self.text(),
+            "[Pad1]\nType = X\nCross = SDL-0/FaceSouth\nUp = Keyboard/Up\nSquare = Keyboard/J\nSquare = SDL-0/X\n"
+            "\n[Pad2]\nCross = SDL-1/A\n",
+        )
+
     def test_missing_file_is_created(self):
         path = Path(self._tmp.name) / "sub" / "new.ini"
         ini = IniFile.load(path)

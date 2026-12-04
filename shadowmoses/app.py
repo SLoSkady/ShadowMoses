@@ -16,13 +16,14 @@ from .drives import DriveWatcher
 from .emulators import Emulators
 from .gamepad import ComboWatcher, XInput
 from .library import Library, LibraryError
-from .paths import Layout, RootNotFound, find_root
+from .paths import Layout, RootMonitor, RootNotFound, find_root
 from .tray import TrayWindow
 
 log = logging.getLogger("shadowmoses")
 
 ICON_PATH = Path(__file__).with_name("assets") / "console.ico"
 MUTEX_NAME = "Local\\ShadowMoses.Console"
+EXIT_SSD_LOST = 10  # запускатель (launcher.py) по этому коду понимает, что SSD нужно ждать снова
 
 MENU_TITLE = 1000
 MENU_LAUNCH = 1001
@@ -122,10 +123,24 @@ def main(argv: list[str] | None = None) -> int:
         elif command == MENU_QUIT:
             tray.close()
 
+    exit_code = 0
+
+    def on_ssd_lost() -> None:
+        nonlocal exit_code
+        exit_code = EXIT_SSD_LOST
+        log.warning("SSD отключён — программа закрывается, запускатель дождётся его снова")
+        tray.close()
+
+    monitor = RootMonitor(layout.library_file, on_lost=on_ssd_lost)
+
+    def on_device_change() -> None:
+        watcher.wake()
+        monitor.wake()
+
     tray = TrayWindow(
         tooltip=APP_NAME,
         icon_path=ICON_PATH,
-        on_device_change=lambda: watcher.wake(),
+        on_device_change=on_device_change,
         build_menu=build_menu,
         on_command=on_command,
         on_double_click=lambda: console.post(LaunchFromDrive()),
@@ -135,15 +150,19 @@ def main(argv: list[str] | None = None) -> int:
     console.start()
     watcher.start()
     combo.start()
+    monitor.start()
     if args.quit_after:
-        threading.Timer(args.quit_after, tray.close).start()
+        timer = threading.Timer(args.quit_after, tray.close)
+        timer.daemon = True
+        timer.start()
 
     try:
         tray.run()
     finally:
-        log.info("Выход")
+        log.info("Выход (код %d)", exit_code)
+        monitor.stop()
         combo.stop()
         watcher.stop()
         console.stop()
         instance.release()
-    return 0
+    return exit_code

@@ -25,16 +25,45 @@ put a disc in the tray, and the matching game starts from an SSD in an emulator,
 
 ```
 SSD\
-  System\library.json     game list: disc label → disc image
-  System\logs\            program log (shadowmoses.log)
-  System\runtime\         files the program creates itself (disc playlists for DuckStation)
-  Emulators\PCSX2\        PCSX2, portable (portable.txt)
-  Emulators\DuckStation\  DuckStation, portable
-  Games\PS1\  Games\PS2\  disc images
+  Запустить консоль.cmd       "Start the console": run the program once
+  Установить автозапуск.cmd   "Install autostart": start with Windows (see below)
+  Удалить автозапуск.cmd      "Remove autostart"
+  System\library.json         game list: disc label → disc image
+  System\python\              embeddable Python from python.org (no Python install needed)
+  System\app\shadowmoses\     the program itself
+  System\logs\                logs (shadowmoses.log, install.log)
+  System\runtime\             files the program creates itself (disc playlists for DuckStation)
+  Emulators\PCSX2\            PCSX2, portable (+ BIOS and Visual C++ runtime DLLs)
+  Emulators\DuckStation\      DuckStation, portable (+ BIOS and Visual C++ runtime DLLs)
+  Games\PS1\  Games\PS2\      disc images
 ```
 
 The program finds the SSD by itself: it looks for `System\library.json` in the folders above itself and
-then on every drive, so the SSD can get any drive letter on another PC.
+then on every drive, so the SSD can get any drive letter on another PC. Everything lives on the SSD:
+the PC needs no Python, no emulators and no Visual C++ package. Game saves are kept on the SSD too.
+
+## Portable build and autostart
+
+Build it on your own PC (once, and again after changing the program):
+
+```
+py tools\deploy.py --ssd "<SSD folder>"
+```
+
+The build script downloads the official embeddable Python 3.12 from python.org and checks its Python
+Software Foundation code signature. Then it copies the program, writes the three `.cmd` files to the
+SSD root and puts the Visual C++ runtime DLLs next to the emulators.
+
+On the PC the console will live with, double-click **«Установить автозапуск.cmd»**:
+
+- Python is copied to `%LOCALAPPDATA%\ShadowMoses` together with a small launcher, `launcher.pyw`;
+- the launcher is added to Windows startup (for the current user only, no admin rights needed), and a
+  "Shadow Moses" shortcut appears in the Start menu;
+- the launcher waits until the SSD is connected (any drive letter) and starts the program right from
+  it. If the SSD is unplugged, the program closes itself and the launcher waits again. The program
+  always runs from the SSD, so there is nothing to update on the PC.
+
+«Удалить автозапуск.cmd» removes all of this from the PC and leaves the SSD untouched.
 
 ## Game list (`System\library.json`)
 
@@ -87,6 +116,9 @@ Before every launch the program sets the following and leaves everything else al
 - no first-run wizard, no "are you sure?" prompts, no update checks;
 - start in full screen, hide the mouse cursor;
 - the BIOS path (the first 4 MB file in the emulator's `bios` folder);
+- gamepads: player 1 is the first gamepad (`SDL-0`), player 2 the second (`SDL-1`), with rumble; the
+  keyboard keeps working too. The Analog button is left unbound: pressing it by accident would turn
+  the sticks off in the game;
 - DuckStation: fast boot without the BIOS intro, logging to a file, and **F13** as "next disc"
   (regular keyboards don't have this key; the program presses it itself when another disc is inserted).
 
@@ -121,13 +153,16 @@ py -m unittest discover -s tests -t .
 | `shadowmoses/library.py` | reads and validates `library.json` |
 | `shadowmoses/inifile.py` | careful edits of the emulators' ini files |
 | `shadowmoses/discimage.py` | builds the ISO images of the key discs |
+| `shadowmoses/paths.py` | where the SSD is; notices when it is unplugged |
+| `shadowmoses/install.py` | installs and removes autostart |
+| `shadowmoses/launcher.py` | the launcher: waits for the SSD and starts the program from it |
 | `shadowmoses/winapi.py` | Windows functions through ctypes |
+| `tools/deploy.py` | builds the portable version on the SSD |
 
 No third-party libraries: only the Python 3.12 standard library.
 
 ## Roadmap
 
-- A portable build on the SSD (Python included) and autostart with Windows.
 - Console-style ports: left = player 1, right = player 2, switching on the fly (virtual gamepads).
 - A RESET button and a power LED on an RP2040-Zero, a codec-style splash screen, a "20 in 1" menu.
 - Suppress the Windows AutoPlay prompt when a disc is inserted.
