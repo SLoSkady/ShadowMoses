@@ -167,6 +167,11 @@ is not tracked by Git).
 py -m unittest discover -s tests -t .
 ```
 
+To check games without a real gamepad, `tools\virtual_pad.py` plugs in a virtual Xbox 360 gamepad
+through the ViGEmBus driver (if it is installed) and presses buttons: `py tools\virtual_pad.py START`
+or `py tools\virtual_pad.py BACK+START:2`. For the games and the program this is the same as a real
+XInput gamepad.
+
 ## Code map
 
 | File | What it does |
@@ -188,6 +193,7 @@ py -m unittest discover -s tests -t .
 | `shadowmoses/winapi.py` | Windows functions through ctypes |
 | `tools/deploy.py` | builds the portable version on the SSD |
 | `tools/konami_saves.py` | puts saves of other Konami games on the Metal Gear Solid memory card |
+| `tools/virtual_pad.py` | a virtual Xbox 360 gamepad (ViGEmBus) for checks without a real one |
 
 No third-party libraries: only the Python 3.12 standard library.
 

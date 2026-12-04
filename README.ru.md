@@ -161,6 +161,10 @@ py -m shadowmoses --root "<папка SSD>" [--dry-run] [--debug]
 py -m unittest discover -s tests -t .
 ```
 
+Проверить игры без настоящего геймпада: `tools\virtual_pad.py` подключает виртуальный геймпад Xbox 360
+через драйвер ViGEmBus (если он установлен) и нажимает кнопки: `py tools\virtual_pad.py START` или
+`py tools\virtual_pad.py BACK+START:2`. Для игр и программы это то же самое, что настоящий геймпад XInput.
+
 ## Устройство кода
 
 | Файл | Что делает |
@@ -182,6 +186,7 @@ py -m unittest discover -s tests -t .
 | `shadowmoses/winapi.py` | функции Windows через ctypes |
 | `tools/deploy.py` | сборка переносной версии на SSD |
 | `tools/konami_saves.py` | кладёт сохранения других игр Konami на карту памяти Metal Gear Solid |
+| `tools/virtual_pad.py` | виртуальный геймпад Xbox 360 (ViGEmBus) для проверок без настоящего |
 
 Сторонних библиотек нет — только стандартный Python 3.12.
 
