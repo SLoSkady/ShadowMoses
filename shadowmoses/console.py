@@ -10,10 +10,11 @@ import itertools
 import logging
 import queue
 import threading
+import time
 from dataclasses import dataclass
 from typing import Callable
 
-from .emulators import Emulator, LaunchError
+from .emulators import NORMAL_PORTS, Emulator, LaunchError, Ports
 from .library import Disc, Game, Library
 
 log = logging.getLogger(__name__)
@@ -44,6 +45,13 @@ class GameExited:
 
 
 @dataclass(frozen=True)
+class SwapPorts:
+    """Переставить геймпад в другой порт консоли (трюк с Психо Мантисом в MGS1)."""
+
+    source: str
+
+
+@dataclass(frozen=True)
 class LaunchFromDrive:
     """Запустить диск, который уже лежит в приводе (пункт меню / двойной щелчок по значку)."""
 
@@ -63,6 +71,7 @@ class Session:
     disc: Disc
     emulator: Emulator
     process: object
+    ports: Ports = NORMAL_PORTS
 
 
 Notify = Callable[[str, str, str], None]  # (заголовок, текст, уровень: info / warning / error)
@@ -76,12 +85,14 @@ class Console:
         discs_in_drives: Callable[[], list[tuple[str, str]]] = lambda: [],
         notify: Notify | None = None,
         watch_process: Callable[[Session], None] | None = None,
+        pads: Callable[[], list[int]] = lambda: [0],
     ):
         self._library = library
         self._emulators = emulators
         self._discs_in_drives = discs_in_drives
         self.notify: Notify = notify or (lambda title, text, level="info": None)
         self._watch_process = watch_process or self._start_exit_waiter
+        self._pads = pads  # номера подключённых геймпадов (XInput)
         self._queue: queue.Queue = queue.Queue()
         self._session: Session | None = None
         self._ids = itertools.count(1)
@@ -140,6 +151,8 @@ class Console:
             self._on_game_exited(event)
         elif isinstance(event, LaunchFromDrive):
             self._on_launch_from_drive()
+        elif isinstance(event, SwapPorts):
+            self._on_swap_ports(event)
         else:
             log.warning("Неизвестное событие: %r", event)
 
@@ -170,6 +183,43 @@ class Console:
             return
         _drive, game, disc = found
         self._play(game, disc)
+
+    def next_ports(self, current: Ports) -> Ports:
+        """Куда переставить геймпады: обычный порядок ↔ «геймпад во 2-м порту»."""
+        if current != NORMAL_PORTS:
+            return NORMAL_PORTS
+        pads = sorted(self._pads()) or [0]
+        if len(pads) == 1:
+            return (None, pads[0])  # один геймпад: порт 1 пустой, геймпад во 2-м
+        return (pads[1], pads[0])  # два геймпада меняются местами
+
+    def _on_swap_ports(self, event: SwapPorts) -> None:
+        session = self._session
+        if session is None:
+            return
+        emulator = session.emulator
+        if not emulator.supports_port_swap:
+            log.info("Перестановка геймпада (%s): в %s не поддерживается", event.source, emulator.name)
+            return
+        ports = self.next_ports(session.ports)
+        log.info("Переставляю геймпад (%s): порты %s -> %s", event.source, session.ports, ports)
+        started = time.time()
+        self._stop_session()  # эмулятор при закрытии запоминает момент игры
+        state = emulator.resume_state(since=started)
+        if state is None:
+            log.warning("Эмулятор не сохранил момент игры — игра начнётся заново")
+        try:
+            process = emulator.launch(session.game, session.disc, ports=ports, state=state)
+        except (LaunchError, OSError) as e:
+            log.error("Не удалось перезапустить %s: %s", session.game.title, e)
+            self.notify("Не удалось перезапустить игру", str(e), "error")
+            return
+        self._session = Session(
+            next(self._ids), session.game, session.disc, session.disc, emulator, process, ports
+        )
+        self._watch_process(self._session)
+        port = 2 if ports[0] is None or ports[0] != NORMAL_PORTS[0] else 1
+        self.notify(session.game.title, f"Геймпад в порту {port}", "info")
 
     # --- запуск и остановка --------------------------------------------------
 

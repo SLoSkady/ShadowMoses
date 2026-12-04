@@ -2,7 +2,11 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from shadowmoses.emulators import PS2_BIOS_SIZE, DryRunProcess, DuckStation, LaunchError, Pcsx2
+import os
+import time
+
+from shadowmoses.emulators import PS2_BIOS_SIZE, DryRunProcess, DuckStation, LaunchError, Pcsx2, bind_pads, upscale
+from shadowmoses.inifile import IniFile
 from shadowmoses.library import Library
 from shadowmoses.paths import Layout
 
@@ -53,7 +57,7 @@ class EmulatorTests(unittest.TestCase):
         DuckStation(self.layout).prepare()
         text = (self.root / "Emulators/DuckStation/settings.ini").read_text(encoding="utf-8")
         for line in ("PathNTSCU = scph70004.bin", "PathPAL = scph70004.bin", "PatchFastBoot = true",
-                     "SwitchToNextDisc = Keyboard/F13", "SaveStateOnExit = false"):
+                     "SwitchToNextDisc = Keyboard/F13", "SaveStateOnExit = true"):
             self.assertIn(line, text)
 
     def test_gamepads_are_bound_and_keyboard_is_kept(self):
@@ -77,6 +81,42 @@ class EmulatorTests(unittest.TestCase):
         for line in ("Type = AnalogController", "Cross = SDL-0/A", "Triangle = SDL-0/Y", "Select = SDL-0/Back",
                      "Cross = SDL-1/A", "LargeMotor = SDL-0/LargeMotor"):
             self.assertIn(line, duck)
+
+    def test_empty_port_and_pad_in_port_two(self):
+        path = self.root / "pad.ini"
+        path.write_text("[Pad1]\nType = AnalogController\nCross = Keyboard/K\nCross = SDL-0/A\n", encoding="utf-8")
+        ini = IniFile.load(path)
+        bind_pads(ini, "AnalogController", {"Cross": "A"}, ports=(None, 0))
+        ini.save()
+        text = path.read_text(encoding="utf-8")
+        self.assertIn("[Pad1]\nType = None\nCross = Keyboard/K\n", text)
+        self.assertNotIn("SDL-0/A\n\n", text.split("[Pad2]")[0] + "\n")
+        self.assertIn("[Pad2]\nType = AnalogController\nCross = SDL-0/A", text)
+
+    def test_upscale_follows_screen_height(self):
+        self.assertEqual(upscale(448, 6, screen=1080), 3)
+        self.assertEqual(upscale(448, 6, screen=1440), 4)
+        self.assertEqual(upscale(448, 6, screen=2160), 5)
+        self.assertEqual(upscale(240, 8, screen=1080), 5)
+        self.assertEqual(upscale(240, 8, screen=2160), 8)
+        self.assertEqual(upscale(448, 6, screen=600), 2)
+
+    def test_resume_from_saved_moment(self):
+        duck = DuckStation(self.layout)
+        game, disc1 = self.library.lookup("MGS1_DISC1")
+        states = self.root / "Emulators/DuckStation/savestates"
+        states.mkdir()
+        old = states / "SLUS-00594_resume.sav"
+        old.write_bytes(b"old")
+        os.utime(old, (time.time() - 600, time.time() - 600))
+        started = time.time()
+        self.assertIsNone(duck.resume_state(since=started))
+        fresh = states / "SLUS-00776_resume.sav"
+        fresh.write_bytes(b"new")
+        self.assertEqual(duck.resume_state(since=started), fresh)
+        command = duck.command(game, disc1, state=fresh)
+        self.assertEqual(command[1:5], ["-nogui", "-fullscreen", "-statefile", str(fresh)])
+        self.assertEqual(command[5], "--")
 
     def test_playlist_starts_with_inserted_disc(self):
         game, disc2 = self.library.lookup("MGS1_DISC2")

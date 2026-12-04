@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import math
 import os
 import subprocess
 import threading
@@ -34,17 +35,28 @@ _PAD_COMMON = {
 }
 PCSX2_PAD = {**_PAD_COMMON, "Cross": "FaceSouth", "Circle": "FaceEast", "Square": "FaceWest", "Triangle": "FaceNorth"}
 DUCKSTATION_PAD = {**_PAD_COMMON, "Cross": "A", "Circle": "B", "Square": "X", "Triangle": "Y"}
-PLAYERS = 2
+
+# Какой геймпад в каком порту: номер геймпада SDL для порта 1, для порта 2. None — порт пустой.
+Ports = tuple[int | None, int | None]
+NORMAL_PORTS: Ports = (0, 1)  # игрок 1 = первый геймпад, игрок 2 = второй
 
 
-def bind_pads(ini: IniFile, pad_type: str, mapping: dict[str, str], players: int = PLAYERS) -> None:
-    """Игрок 1 = первый геймпад (SDL-0), игрок 2 = второй (SDL-1). Привязки клавиатуры остаются."""
-    for player in range(1, players + 1):
+def bind_pads(ini: IniFile, pad_type: str, mapping: dict[str, str], ports: Ports = NORMAL_PORTS) -> None:
+    """Подключить геймпады к портам консоли. Привязки клавиатуры остаются как были."""
+    for player, device in enumerate(ports, start=1):
         section = f"Pad{player}"
-        ini.set(section, "Type", pad_type)
+        ini.set(section, "Type", pad_type if device is not None else "None")
         for control, button in mapping.items():
-            keep = [v for v in ini.get_list(section, control) if not v.startswith("SDL-")]
-            ini.set_list(section, control, keep + [f"SDL-{player - 1}/{button}"])
+            values = [v for v in ini.get_list(section, control) if not v.startswith("SDL-")]
+            if device is not None:
+                values.append(f"SDL-{device}/{button}")
+            ini.set_list(section, control, values)
+
+
+def upscale(native_lines: int, limit: int, screen: int = 0) -> int:
+    """Во сколько раз поднять внутреннее разрешение, чтобы картинка была не ниже экрана."""
+    screen = screen or winapi.screen_height() or 1080
+    return max(2, min(limit, math.ceil(screen / native_lines)))
 
 
 class LaunchError(Exception):
@@ -93,6 +105,7 @@ class Emulator:
 
     name = "?"
     supports_disc_change = False
+    supports_port_swap = False  # можно ли переставить геймпад в другой порт посреди игры
     settings: list[Setting] = []      # что принудительно ставим в настройках эмулятора
     new_ini_settings: list[Setting] = []  # что нужно, если файла настроек ещё нет
 
@@ -113,16 +126,20 @@ class Emulator:
     def extra_settings(self) -> list[Setting]:
         return []
 
-    def command(self, game: Game, disc: Disc) -> list[str]:
+    def command(self, game: Game, disc: Disc, state: Path | None = None) -> list[str]:
         raise NotImplementedError
+
+    def resume_state(self, since: float) -> Path | None:
+        """Сохранение момента игры, которое эмулятор сделал при закрытии (не раньше since)."""
+        return None
 
     def change_disc(self, process, game: Game, boot: Disc, current: Disc, target: Disc) -> bool:
         return False
 
-    def configure_pads(self, ini: IniFile) -> None:
+    def configure_pads(self, ini: IniFile, ports: Ports) -> None:
         """Привязать геймпады (у каждого эмулятора свои названия кнопок)."""
 
-    def prepare(self) -> None:
+    def prepare(self, ports: Ports = NORMAL_PORTS) -> None:
         """Выставить нужные настройки эмулятора (каждый раз перед запуском — вдруг кто-то поменял)."""
         path = self.ini_path()
         if path is None:
@@ -131,18 +148,19 @@ class Emulator:
         ini = IniFile.load(path)
         for section, key, value in [*(self.new_ini_settings if is_new else []), *self.settings, *self.extra_settings()]:
             ini.set(section, key, value)
-        self.configure_pads(ini)
+        self.configure_pads(ini, ports)
         if ini.save():
             log.info("Обновлены настройки %s: %s", self.name, path)
 
-    def launch(self, game: Game, disc: Disc):
+    def launch(self, game: Game, disc: Disc, ports: Ports = NORMAL_PORTS, state: Path | None = None):
+        """Запустить игру; state — продолжить с сохранённого момента."""
         exe = self.exe()
         if not exe.is_file():
             raise LaunchError(f"Не найден эмулятор {self.name}: {exe}")
         if disc.image is not None and not disc.image.is_file():
             raise LaunchError(f"Не найден образ игры: {disc.image}")
-        self.prepare()
-        cmd = self.command(game, disc)
+        self.prepare(ports)
+        cmd = self.command(game, disc, state)
         log.info("Запуск %s: %s", self.name, subprocess.list2cmdline(cmd))
         if self.dry_run:
             return DryRunProcess(cmd)
@@ -244,12 +262,15 @@ class Pcsx2(Emulator):
         return self.folder / "inis" / "PCSX2.ini"
 
     def extra_settings(self) -> list[Setting]:
-        return [("Filenames", "BIOS", find_bios(self.folder / "bios"))]
+        return [
+            ("Filenames", "BIOS", find_bios(self.folder / "bios")),
+            ("EmuCore/GS", "upscale_multiplier", upscale(448, limit=6)),  # PS2 рисует ~448 строк
+        ]
 
-    def configure_pads(self, ini: IniFile) -> None:
-        bind_pads(ini, "DualShock2", PCSX2_PAD)
+    def configure_pads(self, ini: IniFile, ports: Ports) -> None:
+        bind_pads(ini, "DualShock2", PCSX2_PAD, ports)
 
-    def command(self, game: Game, disc: Disc) -> list[str]:
+    def command(self, game: Game, disc: Disc, state: Path | None = None) -> list[str]:
         # -nogui: только окно игры, без главного окна; когда игру закрывают, PCSX2 сам выходит.
         return [str(self.exe()), "-nogui", "-fullscreen", "--", str(disc.image)]
 
@@ -257,6 +278,7 @@ class Pcsx2(Emulator):
 class DuckStation(Emulator):
     name = "DuckStation"
     supports_disc_change = True
+    supports_port_swap = True
     DISC_HOTKEY = "Keyboard/F13"
     settings = [
         ("Main", "SetupWizardIncomplete", False),
@@ -264,7 +286,10 @@ class DuckStation(Emulator):
         ("Main", "StartFullscreen", True),
         ("Main", "HideCursorInFullscreen", True),
         ("Main", "PauseOnFocusLoss", False),
-        ("Main", "SaveStateOnExit", False),
+        # При закрытии эмулятор запоминает момент игры: так геймпад можно переставить
+        # во 2-й порт (трюк с Психо Мантисом) — игра перезапустится с того же места.
+        ("Main", "SaveStateOnExit", True),
+        ("Main", "LoadDevicesFromSaveStates", False),  # порты берём из настроек, а не из сохранения
         ("Main", "InhibitScreensaver", True),
         ("AutoUpdater", "CheckAtStartup", False),
         ("BIOS", "PatchFastBoot", True),
@@ -285,10 +310,18 @@ class DuckStation(Emulator):
 
     def extra_settings(self) -> list[Setting]:
         bios = find_bios(self.folder / "bios")
-        return [("BIOS", "PathNTSCU", bios), ("BIOS", "PathNTSCJ", bios), ("BIOS", "PathPAL", bios)]
+        return [
+            ("BIOS", "PathNTSCU", bios), ("BIOS", "PathNTSCJ", bios), ("BIOS", "PathPAL", bios),
+            ("GPU", "ResolutionScale", upscale(240, limit=8)),  # PS1 рисует ~240 строк
+        ]
 
-    def configure_pads(self, ini: IniFile) -> None:
-        bind_pads(ini, "AnalogController", DUCKSTATION_PAD)
+    def configure_pads(self, ini: IniFile, ports: Ports) -> None:
+        bind_pads(ini, "AnalogController", DUCKSTATION_PAD, ports)
+
+    def resume_state(self, since: float) -> Path | None:
+        folder = self.folder / "savestates"
+        found = [p for p in folder.glob("*_resume.sav") if p.stat().st_mtime >= since - 2] if folder.is_dir() else []
+        return max(found, key=lambda p: p.stat().st_mtime) if found else None
 
     @staticmethod
     def playlist_order(game: Game, boot: Disc) -> list[Disc]:
@@ -303,9 +336,10 @@ class DuckStation(Emulator):
         path.write_text("\n".join(lines) + "\n", encoding="utf-8")
         return path
 
-    def command(self, game: Game, disc: Disc) -> list[str]:
+    def command(self, game: Game, disc: Disc, state: Path | None = None) -> list[str]:
         target = self._write_playlist(game, disc) if game.multi_disc else disc.image
-        return [str(self.exe()), "-nogui", "-fullscreen", "--", str(target)]
+        resume = ["-statefile", str(state)] if state else []
+        return [str(self.exe()), "-nogui", "-fullscreen", *resume, "--", str(target)]
 
     def change_disc(self, process, game: Game, boot: Disc, current: Disc, target: Disc) -> bool:
         order = self.playlist_order(game, boot)
@@ -331,7 +365,7 @@ class PcLauncher(Emulator):
 
     name = "ПК"
 
-    def launch(self, game: Game, disc: Disc):
+    def launch(self, game: Game, disc: Disc, ports: Ports = NORMAL_PORTS, state: Path | None = None):
         command = os.path.expandvars(game.command or "")
         log.info("Запуск ПК-игры %s: %s", game.title, command)
         if self.dry_run:

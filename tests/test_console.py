@@ -2,7 +2,7 @@ import unittest
 from pathlib import Path
 
 from shadowmoses.console import (
-    Console, DiscInserted, DiscRemoved, ExitRequested, GameExited, LaunchFromDrive,
+    Console, DiscInserted, DiscRemoved, ExitRequested, GameExited, LaunchFromDrive, SwapPorts,
 )
 from shadowmoses.emulators import LaunchError
 from shadowmoses.library import Library
@@ -30,24 +30,33 @@ class FakeProcess:
 
 
 class FakeEmulator:
+    name = "Fake"
+
     def __init__(self, supports_disc_change=False, untracked=False):
         self.supports_disc_change = supports_disc_change
+        self.supports_port_swap = supports_disc_change  # как у DuckStation
         self.untracked = untracked
+        self.state = "resume.sav"
+        self.launch_args = []
         self.change_ok = True
         self.fail_with = None
         self.launched = []
         self.stopped = []
         self.changes = []
 
-    def launch(self, game, disc):
+    def launch(self, game, disc, ports=(0, 1), state=None):
         if self.fail_with:
             raise self.fail_with
         self.launched.append((game.id, disc.number))
+        self.launch_args.append((ports, state))
         return None if self.untracked else FakeProcess()
 
     def stop(self, process):
         self.stopped.append(process)
         process.returncode = 0
+
+    def resume_state(self, since):
+        return self.state
 
     def change_disc(self, process, game, boot, current, target):
         self.changes.append((boot.number, current.number, target.number))
@@ -70,11 +79,13 @@ class ConsoleTests(unittest.TestCase):
         self.notes = []
         self.watched = []
         self.discs = []
+        self.pads = [0]
         self.console = Console(
             LIBRARY, self.emulators,
             discs_in_drives=lambda: self.discs,
             notify=lambda title, text, level="info": self.notes.append((title, text, level)),
             watch_process=self.watched.append,
+            pads=lambda: self.pads,
         )
 
     def insert(self, label, drive="E:"):
@@ -171,6 +182,57 @@ class ConsoleTests(unittest.TestCase):
     def test_launch_from_drive_without_disc_warns(self):
         self.console.handle(LaunchFromDrive())
         self.assertEqual(self.notes[-1][2], "warning")
+
+
+class SwapPortsTests(ConsoleTests.__base__):
+    """Трюк с Психо Мантисом: геймпад переставляют во 2-й порт посреди игры."""
+
+    setUp = ConsoleTests.setUp
+
+    def test_single_pad_moves_to_port_two_and_back(self):
+        self.console.handle(DiscInserted("E:", "MGS1_DISC1"))
+        first = self.console.session
+        self.console.handle(SwapPorts("тест"))
+        self.assertEqual(self.ps1.stopped, [first.process])
+        self.assertEqual(self.ps1.launched, [("mgs1", 1), ("mgs1", 1)])
+        self.assertEqual(self.ps1.launch_args[-1], ((None, 0), "resume.sav"))
+        self.assertEqual(self.console.session.ports, (None, 0))
+        self.assertNotEqual(self.console.session.id, first.id)
+        self.assertEqual(self.notes[-1][1], "Геймпад в порту 2")
+        self.console.handle(GameExited(first.id))  # старый процесс закрылся — игра продолжается
+        self.assertIsNotNone(self.console.session)
+        self.console.handle(SwapPorts("тест"))
+        self.assertEqual(self.ps1.launch_args[-1][0], (0, 1))
+        self.assertEqual(self.notes[-1][1], "Геймпад в порту 1")
+
+    def test_two_pads_trade_places(self):
+        self.pads = [0, 1]
+        self.console.handle(DiscInserted("E:", "MGS1_DISC1"))
+        self.console.handle(SwapPorts("тест"))
+        self.assertEqual(self.console.session.ports, (1, 0))
+
+    def test_restart_continues_from_current_disc(self):
+        self.console.handle(DiscInserted("E:", "MGS1_DISC1"))
+        self.console.handle(DiscInserted("E:", "MGS1_DISC2"))
+        self.console.handle(SwapPorts("тест"))
+        self.assertEqual(self.ps1.launched[-1], ("mgs1", 2))
+        self.assertEqual(self.console.session.boot_disc.number, 2)
+
+    def test_without_saved_moment_game_starts_over(self):
+        self.ps1.state = None
+        self.console.handle(DiscInserted("E:", "MGS1_DISC1"))
+        self.console.handle(SwapPorts("тест"))
+        self.assertEqual(self.ps1.launch_args[-1], ((None, 0), None))
+
+    def test_ps2_games_are_left_alone(self):
+        self.console.handle(DiscInserted("E:", "MGS2"))
+        self.console.handle(SwapPorts("тест"))
+        self.assertEqual(self.ps2.launched, [("mgs2", 1)])
+        self.assertEqual(self.ps2.stopped, [])
+
+    def test_nothing_running(self):
+        self.console.handle(SwapPorts("тест"))
+        self.assertEqual(self.ps1.launched, [])
 
 
 if __name__ == "__main__":

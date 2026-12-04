@@ -13,7 +13,10 @@ log = logging.getLogger(__name__)
 
 BUTTON_START = 0x0010
 BUTTON_BACK = 0x0020  # на геймпаде PS2 это SELECT
+BUTTON_L1 = 0x0100
+BUTTON_R1 = 0x0200
 EXIT_COMBO = BUTTON_BACK | BUTTON_START
+SWAP_COMBO = BUTTON_BACK | BUTTON_L1 | BUTTON_R1  # переставить геймпад в другой порт
 MAX_PADS = 4
 
 
@@ -57,6 +60,10 @@ class XInput:
         if self._get_state(index, ctypes.byref(state)) != 0:
             return None
         return state.Gamepad.wButtons
+
+    def connected(self) -> list[int]:
+        """Номера подключённых геймпадов (0–3)."""
+        return [i for i in range(MAX_PADS) if self.buttons(i) is not None]
 
 
 class ComboWatcher(threading.Thread):
@@ -111,7 +118,7 @@ class ComboWatcher(threading.Thread):
             self._held_since = now
         if not self._fired and now - self._held_since >= self._hold:
             self._fired = True
-            log.info("Комбинация выхода на геймпаде")
+            log.info("Комбинация на геймпаде: %#06x", self._combo)
             self._on_combo()
 
     def run(self) -> None:

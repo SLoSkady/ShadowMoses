@@ -10,6 +10,7 @@ from ctypes import wintypes as wt
 user32 = ctypes.WinDLL("user32", use_last_error=True)
 kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
 shell32 = ctypes.WinDLL("shell32", use_last_error=True)
+gdi32 = ctypes.WinDLL("gdi32", use_last_error=True)
 
 LRESULT = ctypes.c_ssize_t
 WNDPROC = ctypes.WINFUNCTYPE(LRESULT, wt.HWND, wt.UINT, wt.WPARAM, wt.LPARAM)
@@ -40,6 +41,8 @@ KEYEVENTF_KEYUP = 0x0002
 MAPVK_VK_TO_VSC = 0
 VK_MENU = 0x12  # Alt
 VK_F13 = 0x7C   # клавиши F13 нет на обычных клавиатурах — удобно для служебных команд
+
+DESKTOPVERTRES = 117  # GetDeviceCaps: настоящая высота экрана
 
 MB_ICONERROR = 0x10
 MB_ICONINFORMATION = 0x40
@@ -130,6 +133,23 @@ user32.MapVirtualKeyW.argtypes = [wt.UINT, wt.UINT]
 user32.MapVirtualKeyW.restype = wt.UINT
 user32.MessageBoxW.argtypes = [wt.HWND, wt.LPCWSTR, wt.LPCWSTR, wt.UINT]
 user32.MessageBoxW.restype = ctypes.c_int
+user32.GetDC.argtypes = [wt.HWND]
+user32.GetDC.restype = wt.HDC
+user32.ReleaseDC.argtypes = [wt.HWND, wt.HDC]
+user32.ReleaseDC.restype = ctypes.c_int
+gdi32.GetDeviceCaps.argtypes = [wt.HDC, ctypes.c_int]
+gdi32.GetDeviceCaps.restype = ctypes.c_int
+
+
+def screen_height() -> int:
+    """Высота основного экрана в настоящих пикселях (масштаб Windows 125–150 % не мешает); 0 — не узнали."""
+    hdc = user32.GetDC(None)
+    if not hdc:
+        return 0
+    try:
+        return gdi32.GetDeviceCaps(hdc, DESKTOPVERTRES)
+    finally:
+        user32.ReleaseDC(None, hdc)
 
 
 def set_quiet_error_mode() -> None:

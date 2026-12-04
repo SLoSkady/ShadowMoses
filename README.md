@@ -18,6 +18,13 @@ put a disc in the tray, and the matching game starts from an SSD in an emulator,
   game, without a restart.
 - Take the disc out: the game keeps running (it runs from the SSD).
 - **Quit a game:** hold **SELECT + START** for 1.5 seconds, or use "Close game" in the tray menu.
+- **Psycho Mantis trick (PS1 games):** hold **SELECT + L1 + R1** for 2 seconds and the gamepad "moves"
+  to controller port 2: port 1 becomes empty, as if you had replugged the controller on a real console.
+  The emulator restarts and the game continues from the very same moment a few seconds later. Do it
+  again to move the gamepad back. With two gamepads, the players trade places. The same command is in
+  the tray menu.
+- The Windows AutoPlay window does not pop up for the console's discs. Other discs and flash drives
+  work as usual.
 - A disc that is already in the drive when the program starts does not launch anything (otherwise the
   game would start every time the PC boots). Double-click the tray icon to launch it.
 
@@ -116,11 +123,16 @@ Before every launch the program sets the following and leaves everything else al
 - no first-run wizard, no "are you sure?" prompts, no update checks;
 - start in full screen, hide the mouse cursor;
 - the BIOS path (the first 4 MB file in the emulator's `bios` folder);
+- the internal resolution, raised to match the screen: on a 1080p screen PCSX2 renders at ×3 and
+  DuckStation at ×5, on a 4K screen at ×5 and ×8;
 - gamepads: player 1 is the first gamepad (`SDL-0`), player 2 the second (`SDL-1`), with rumble; the
   keyboard keeps working too. The Analog button is left unbound: pressing it by accident would turn
   the sticks off in the game;
 - DuckStation: fast boot without the BIOS intro, logging to a file, and **F13** as "next disc"
-  (regular keyboards don't have this key; the program presses it itself when another disc is inserted).
+  (regular keyboards don't have this key; the program presses it itself when another disc is inserted);
+- DuckStation also saves the current moment of the game when it closes, and when it loads that moment
+  back it keeps the controller ports from the settings. This is what lets the program move the gamepad
+  to another port in the middle of a game.
 
 ## Running during development
 
@@ -150,6 +162,7 @@ py -m unittest discover -s tests -t .
 | `shadowmoses/emulators.py` | starts and closes PCSX2 / DuckStation / PC games, swaps discs |
 | `shadowmoses/gamepad.py` | the SELECT + START combination through XInput |
 | `shadowmoses/tray.py` | tray icon, menu, notifications, Windows device messages |
+| `shadowmoses/autoplay.py` | hides the Windows AutoPlay window for the console's discs (`IQueryCancelAutoPlay`) |
 | `shadowmoses/library.py` | reads and validates `library.json` |
 | `shadowmoses/inifile.py` | careful edits of the emulators' ini files |
 | `shadowmoses/discimage.py` | builds the ISO images of the key discs |
@@ -163,9 +176,10 @@ No third-party libraries: only the Python 3.12 standard library.
 
 ## Roadmap
 
-- Console-style ports: left = player 1, right = player 2, switching on the fly (virtual gamepads).
+- Physical ports: a gamepad plugged into the right port of the console becomes player 2 by itself
+  (the program will tell the ports apart by their place on the console's USB hub).
+- Saves of other Konami games on the Metal Gear Solid memory card, so Psycho Mantis has something to read.
 - A RESET button and a power LED on an RP2040-Zero, a codec-style splash screen, a "20 in 1" menu.
-- Suppress the Windows AutoPlay prompt when a disc is inserted.
 
 ## How this was made
 

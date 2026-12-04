@@ -11,10 +11,11 @@ from logging.handlers import RotatingFileHandler
 from pathlib import Path
 
 from . import APP_NAME, __version__, winapi
-from .console import Console, DiscInserted, DiscRemoved, ExitRequested, LaunchFromDrive
+from .autoplay import AutoPlayBlocker
+from .console import Console, DiscInserted, DiscRemoved, ExitRequested, LaunchFromDrive, SwapPorts
 from .drives import DriveWatcher
-from .emulators import Emulators
-from .gamepad import ComboWatcher, XInput
+from .emulators import NORMAL_PORTS, Emulators
+from .gamepad import SWAP_COMBO, ComboWatcher, XInput
 from .library import Library, LibraryError
 from .paths import Layout, RootMonitor, RootNotFound, find_root
 from .tray import TrayWindow
@@ -29,6 +30,7 @@ MENU_TITLE = 1000
 MENU_LAUNCH = 1001
 MENU_CLOSE_GAME = 1002
 MENU_LOG = 1003
+MENU_SWAP_PORTS = 1004
 MENU_QUIT = 1099
 
 
@@ -86,20 +88,33 @@ def main(argv: list[str] | None = None) -> int:
     emulators.prepare_all()
 
     watcher: DriveWatcher | None = None
+    xinput = XInput.load()
     console = Console(
         library,
         emulators,
         discs_in_drives=lambda: [(d.drive, d.label) for d in watcher.snapshot()] if watcher else [],
+        pads=xinput.connected if xinput else (lambda: [0]),
     )
     watcher = DriveWatcher(
         on_insert=lambda d: console.post(DiscInserted(d.drive, d.label)),
         on_remove=lambda d: console.post(DiscRemoved(d.drive, d.label)),
     )
-    xinput = XInput.load()
     combo = ComboWatcher(
         xinput.buttons if xinput else None,
         is_active=lambda: console.is_running,
         on_combo=lambda: console.post(ExitRequested("геймпад: SELECT + START")),
+    )
+
+    def can_swap_ports() -> bool:
+        session = console.session
+        return session is not None and session.emulator.supports_port_swap
+
+    swap_combo = ComboWatcher(
+        xinput.buttons if xinput else None,
+        is_active=can_swap_ports,
+        on_combo=lambda: console.post(SwapPorts("геймпад: SELECT + L1 + R1")),
+        hold=2.0,
+        combo=SWAP_COMBO,
     )
 
     def build_menu():
@@ -108,6 +123,9 @@ def main(argv: list[str] | None = None) -> int:
         items = [(MENU_TITLE, f"{APP_NAME} {__version__}", False), None]
         if session is not None:
             items.append((MENU_CLOSE_GAME, f"Закрыть игру: {session.game.title}", True))
+            if session.emulator.supports_port_swap:
+                port = 1 if session.ports == NORMAL_PORTS else 2
+                items.append((MENU_SWAP_PORTS, f"Переставить геймпад в порт {3 - port}", True))
         launch_text = f"Запустить диск: {disc[1].title}" if disc else "Запустить диск (в приводе нет диска)"
         items.append((MENU_LAUNCH, launch_text, disc is not None))
         items += [None, (MENU_LOG, "Открыть журнал", True), (MENU_QUIT, "Выход", True)]
@@ -118,6 +136,8 @@ def main(argv: list[str] | None = None) -> int:
             console.post(LaunchFromDrive())
         elif command == MENU_CLOSE_GAME:
             console.post(ExitRequested("меню"))
+        elif command == MENU_SWAP_PORTS:
+            console.post(SwapPorts("меню"))
         elif command == MENU_LOG:
             os.startfile(log_file)
         elif command == MENU_QUIT:
@@ -146,10 +166,13 @@ def main(argv: list[str] | None = None) -> int:
         on_double_click=lambda: console.post(LaunchFromDrive()),
     )
     console.notify = tray.notify
+    # Окно «Автозапуск» Windows убираем только для дисков консоли.
+    autoplay = AutoPlayBlocker(should_cancel=lambda path, label: library.lookup(label) is not None)
 
     console.start()
     watcher.start()
     combo.start()
+    swap_combo.start()
     monitor.start()
     if args.quit_after:
         timer = threading.Timer(args.quit_after, tray.close)
@@ -157,10 +180,13 @@ def main(argv: list[str] | None = None) -> int:
         timer.start()
 
     try:
+        autoplay.start()  # в этом же потоке крутится цикл сообщений значка в трее — так нужно для COM
         tray.run()
     finally:
         log.info("Выход (код %d)", exit_code)
+        autoplay.stop()
         monitor.stop()
+        swap_combo.stop()
         combo.stop()
         watcher.stop()
         console.stop()
