@@ -23,6 +23,7 @@ put a disc in the tray, and the matching game starts from an SSD in an emulator,
   The emulator restarts and the game continues from the very same moment a few seconds later. Do it
   again to move the gamepad back. With two gamepads, the players trade places. The same command is in
   the tray menu.
+- **RESET button on the case:** an RP2040-Zero (no soldering) acts as a USB keyboard and presses F23 when the case button pushes its BOOT button; the program catches F23 globally and closes the game. Firmware: `firmware/reset_button`.
 - The Windows AutoPlay window does not pop up for the console's discs. Other discs and flash drives
   work as usual.
 - While a game is starting, the screen shows a codec-style splash: the 140.85 frequency on a green
@@ -194,6 +195,7 @@ XInput gamepad.
 | `tools/deploy.py` | builds the portable version on the SSD |
 | `tools/konami_saves.py` | puts saves of other Konami games on the Metal Gear Solid memory card |
 | `tools/virtual_pad.py` | a virtual Xbox 360 gamepad (ViGEmBus) for checks without a real one |
+| `firmware/reset_button` | firmware for the RESET button (RP2040-Zero, Arduino-Pico): presses F23, lights the LED |
 
 No third-party libraries: only the Python 3.12 standard library.
 
@@ -201,7 +203,7 @@ No third-party libraries: only the Python 3.12 standard library.
 
 - Physical ports: a gamepad plugged into the right port of the console becomes player 2 by itself
   (the program will tell the ports apart by their place on the console's USB hub).
-- A RESET button and a power LED on an RP2040-Zero, a "20 in 1" menu.
+- A "20 in 1" menu.
 
 ## How this was made
 

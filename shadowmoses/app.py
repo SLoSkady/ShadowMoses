@@ -1,4 +1,4 @@
-"""Точка входа: собирает все части вместе и запускает программу."""
+﻿"""Точка входа: собирает все части вместе и запускает программу."""
 
 from __future__ import annotations
 
@@ -165,6 +165,7 @@ def main(argv: list[str] | None = None) -> int:
         build_menu=build_menu,
         on_command=on_command,
         on_double_click=lambda: console.post(LaunchFromDrive()),
+        hotkeys={winapi.VK_F23: lambda: console.post(ExitRequested("кнопка RESET"))},
     )
     console.notify = tray.notify
     # Окно «Автозапуск» Windows убираем только для дисков консоли.

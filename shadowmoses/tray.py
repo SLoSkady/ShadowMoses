@@ -1,4 +1,4 @@
-"""Невидимое окно и значок в трее.
+﻿"""Невидимое окно и значок в трее.
 
 Через окно Windows сообщает о вставке и извлечении дисков (WM_DEVICECHANGE),
 а значок даёт меню и всплывающие уведомления.
@@ -122,6 +122,7 @@ class TrayWindow:
         build_menu: Callable[[], Sequence[MenuItem]],
         on_command: Callable[[int], None],
         on_double_click: Callable[[], None] | None = None,
+        hotkeys: dict[int, Callable[[], None]] | None = None,
     ):
         self._tooltip = tooltip[:127]
         self._icon_path = icon_path
@@ -129,6 +130,10 @@ class TrayWindow:
         self._build_menu = build_menu
         self._on_command = on_command
         self._on_double_click = on_double_click
+        # Глобальные клавиши (код клавиши → действие): работают, даже когда игра на весь экран.
+        # Так программа слышит кнопку RESET на консоли — плата RP2040 «нажимает» клавишу F23.
+        self._hotkeys = dict(hotkeys or {})
+        self._hotkey_ids: dict[int, Callable[[], None]] = {}
         self.hwnd = None
         self._hicon = None
         self._wndproc = winapi.WNDPROC(self._window_proc)  # держим ссылку, иначе Python её удалит
@@ -152,6 +157,7 @@ class TrayWindow:
         self._taskbar_created = user32.RegisterWindowMessageW("TaskbarCreated")
         self._hicon = self._load_icon()
         self._add_icon()
+        self._register_hotkeys()
         msg = wt.MSG()
         while user32.GetMessageW(ctypes.byref(msg), None, 0, 0) > 0:
             user32.TranslateMessage(ctypes.byref(msg))
@@ -223,9 +229,26 @@ class TrayWindow:
         if command:
             self._on_command(command)
 
+    def _register_hotkeys(self) -> None:
+        for number, (vk, action) in enumerate(self._hotkeys.items(), start=1):
+            if user32.RegisterHotKey(self.hwnd, number, winapi.MOD_NOREPEAT, vk):
+                self._hotkey_ids[number] = action
+            else:
+                log.warning("Клавиша %#04x уже занята другой программой — кнопка на консоли не сработает", vk)
+
+    def _unregister_hotkeys(self) -> None:
+        for number in self._hotkey_ids:
+            user32.UnregisterHotKey(self.hwnd, number)
+        self._hotkey_ids.clear()
+
     def _window_proc(self, hwnd, message, wparam, lparam):
         try:
-            if message == winapi.WM_DEVICECHANGE:
+            if message == winapi.WM_HOTKEY:
+                action = self._hotkey_ids.get(wparam)
+                if action:
+                    action()
+                return 0
+            elif message == winapi.WM_DEVICECHANGE:
                 self._on_device_change()
             elif message == WM_TRAY:
                 event = lparam & 0xFFFF
@@ -241,6 +264,7 @@ class TrayWindow:
                 user32.DestroyWindow(hwnd)
                 return 0
             elif message == winapi.WM_DESTROY:
+                self._unregister_hotkeys()
                 self._remove_icon()
                 user32.PostQuitMessage(0)
                 return 0

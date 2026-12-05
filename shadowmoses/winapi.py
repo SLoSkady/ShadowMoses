@@ -1,4 +1,4 @@
-"""Нужные функции Windows через ctypes, без сторонних библиотек."""
+﻿"""Нужные функции Windows через ctypes, без сторонних библиотек."""
 
 from __future__ import annotations
 
@@ -24,6 +24,9 @@ WM_CONTEXTMENU = 0x007B
 WM_LBUTTONDBLCLK = 0x0203
 WM_RBUTTONUP = 0x0205
 WM_DEVICECHANGE = 0x0219
+WM_HOTKEY = 0x0312
+MOD_NOREPEAT = 0x4000
+VK_F23 = 0x86  # кнопка RESET на консоли: плата RP2040 нажимает эту клавишу
 WM_APP = 0x8000
 
 # Типы дисков (GetDriveType)
@@ -115,6 +118,10 @@ user32.GetWindowTextW.argtypes = [wt.HWND, wt.LPWSTR, ctypes.c_int]
 user32.GetWindowTextW.restype = ctypes.c_int
 user32.PostMessageW.argtypes = [wt.HWND, wt.UINT, wt.WPARAM, wt.LPARAM]
 user32.PostMessageW.restype = wt.BOOL
+user32.RegisterHotKey.argtypes = [wt.HWND, ctypes.c_int, wt.UINT, wt.UINT]
+user32.RegisterHotKey.restype = wt.BOOL
+user32.UnregisterHotKey.argtypes = [wt.HWND, ctypes.c_int]
+user32.UnregisterHotKey.restype = wt.BOOL
 user32.GetForegroundWindow.argtypes = []
 user32.GetForegroundWindow.restype = wt.HWND
 user32.SetForegroundWindow.argtypes = [wt.HWND]
