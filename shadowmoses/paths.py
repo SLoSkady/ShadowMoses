@@ -42,6 +42,11 @@ class Layout:
         return self.system / "logs"
 
     @property
+    def pad_sockets(self) -> Path:
+        """Какое гнездо на корпусе — игрок 1, какое — игрок 2 (padsetup.py)."""
+        return self.system / "pad_sockets.json"
+
+    @property
     def runtime(self) -> Path:
         """Временные файлы, которые программа создаёт сама (например, списки дисков)."""
         return self.system / "runtime"

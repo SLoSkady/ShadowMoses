@@ -241,6 +241,36 @@ class SwapPortsTests(ConsoleTests.__base__):
         self.assertEqual(self.ps1.launched, [])
 
 
+class HomePortsTests(ConsoleTests.__base__):
+    """Гнёзда на корпусе: правое гнездо — игрок 2, даже если его геймпад подключили первым."""
+
+    def setUp(self):
+        ConsoleTests.setUp(self)
+        self.pads = [0, 1]
+        self.console = Console(
+            LIBRARY, self.emulators,
+            watch_process=self.watched.append,
+            pads=lambda: self.pads,
+            home_ports=lambda: (1, 0),
+        )
+
+    def test_game_starts_with_ports_from_sockets(self):
+        self.console.handle(DiscInserted("E:", "MGS2"))
+        self.assertEqual(self.ps2.launch_args, [((1, 0), None)])
+        self.assertEqual((self.console.session.ports, self.console.session.home), ((1, 0), (1, 0)))
+
+    def test_swap_trades_places_and_returns_home(self):
+        self.console.handle(DiscInserted("E:", "MGS1_DISC1"))
+        self.console.handle(SwapPorts("тест"))
+        self.assertEqual(self.console.session.ports, (0, 1))
+        self.console.handle(SwapPorts("тест"))
+        self.assertEqual(self.console.session.ports, (1, 0))
+
+    def test_pc_games_ignore_sockets(self):
+        self.console.handle(DiscInserted("E:", "MGS4"))
+        self.assertEqual(self.emulators.by_platform["pc"].launch_args, [((0, 1), None)])
+
+
 
 class MemoryStore:
     """SessionStore без файла: просто запоминает, что сохранили."""
@@ -345,7 +375,7 @@ class SessionStoreTests(unittest.TestCase):
     def test_round_trip(self):
         self.store.save(self.session())
         self.assertEqual(self.store.load(), {
-            "pid": 1, "started": 1234, "game": "mgs1", "boot_disc": 1, "disc": 2, "ports": [None, 0],
+            "pid": 1, "started": 1234, "game": "mgs1", "boot_disc": 1, "disc": 2, "ports": [None, 0], "home": [0, 1],
         })
         self.store.clear()
         self.assertIsNone(self.store.load())

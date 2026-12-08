@@ -14,9 +14,10 @@ from . import APP_NAME, __version__, picker, winapi
 from .autoplay import AutoPlayBlocker
 from .console import Console, DiscInserted, DiscRemoved, ExitRequested, LaunchFromDrive, SessionStore, SwapPorts
 from .drives import DriveWatcher
-from .emulators import NORMAL_PORTS, Emulators
+from .emulators import Emulators
 from .gamepad import SWAP_COMBO, ComboWatcher, XInput
 from .library import Library, LibraryError
+from .padports import PadPorts
 from .paths import Layout, RootMonitor, RootNotFound, find_root
 from .splash import Splash
 from .tray import TrayWindow
@@ -109,6 +110,7 @@ def main(argv: list[str] | None = None) -> int:
         # меню выбора игры для дисков-сборников рисуется в окне заставки (splash создаётся ниже)
         choose=lambda title, items: picker.choose(splash if splash.hwnd else None, xinput, title, items),
         store=store,
+        home_ports=PadPorts(layout.pad_sockets, present=xinput.connected if xinput else (lambda: [0])).home,
     )
     record = store.load() if store else None
     if record is not None:
@@ -144,7 +146,7 @@ def main(argv: list[str] | None = None) -> int:
         if session is not None:
             items.append((MENU_CLOSE_GAME, f"Закрыть игру: {session.game.title}", True))
             if session.emulator.supports_port_swap:
-                port = 1 if session.ports == NORMAL_PORTS else 2
+                port = 1 if session.ports == session.home else 2
                 items.append((MENU_SWAP_PORTS, f"Переставить геймпад в порт {3 - port}", True))
         launch_text = f"Запустить диск: {disc[1].title}" if disc else "Запустить диск (в приводе нет диска)"
         items.append((MENU_LAUNCH, launch_text, disc is not None))

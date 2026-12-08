@@ -80,6 +80,7 @@ class Session:
     emulator: Emulator
     process: object
     ports: Ports = NORMAL_PORTS
+    home: Ports = NORMAL_PORTS  # порты при запуске (по гнёздам на корпусе); перестановка возвращает к ним
 
 
 Notify = Callable[[str, str, str], None]  # (заголовок, текст, уровень: info / warning / error)
@@ -104,7 +105,7 @@ class SessionStore:
             return
         record = {
             "pid": pid, "started": started, "game": session.game.id, "boot_disc": session.boot_disc.number,
-            "disc": session.disc.number, "ports": list(session.ports),
+            "disc": session.disc.number, "ports": list(session.ports), "home": list(session.home),
         }
         try:
             self._path.parent.mkdir(parents=True, exist_ok=True)
@@ -144,6 +145,7 @@ class Console:
         pads: Callable[[], list[int]] = lambda: [0],
         choose: Callable[[str, list[str]], int | None] = lambda title, items: 0,
         store: SessionStore | None = None,
+        home_ports: Callable[[], Ports] = lambda: NORMAL_PORTS,
     ):
         self._library = library
         self._emulators = emulators
@@ -153,6 +155,7 @@ class Console:
         self._pads = pads  # номера подключённых геймпадов (XInput)
         self._choose = choose  # меню выбора игры для дисков-сборников
         self._store = store
+        self._home_ports = home_ports  # какой геймпад в каком порту — по гнёздам на корпусе (padports.py)
         self._queue: queue.Queue = queue.Queue()
         self._session: Session | None = None
         self._ids = itertools.count(1)
@@ -195,9 +198,11 @@ class Console:
         boot = by_number.get(record["boot_disc"], game.discs[0])
         disc = by_number.get(record["disc"], boot)
         ports = tuple(record["ports"]) if len(record["ports"]) == 2 else NORMAL_PORTS
+        home = record.get("home")
+        home = tuple(home) if isinstance(home, list) and len(home) == 2 else ports
         emulator = self._emulators.for_game(game)
         log.info("Игра %s уже идёт (%s, pid %s) — беру её под контроль", game.title, emulator.name, record["pid"])
-        self._set_session(Session(next(self._ids), game, boot, disc, emulator, process, ports))
+        self._set_session(Session(next(self._ids), game, boot, disc, emulator, process, ports, home))
         self._watch_process(self._session)
         return True
 
@@ -291,14 +296,14 @@ class Console:
         _drive, game, disc = found
         self._play(game, disc)
 
-    def next_ports(self, current: Ports) -> Ports:
-        """Куда переставить геймпады: обычный порядок ↔ «геймпад во 2-м порту»."""
-        if current != NORMAL_PORTS:
-            return NORMAL_PORTS
+    def next_ports(self, current: Ports, home: Ports = NORMAL_PORTS) -> Ports:
+        """Куда переставить геймпады: обычный порядок (home) ↔ «геймпад во 2-м порту»."""
+        if current != home:
+            return home
         pads = sorted(self._pads()) or [0]
         if len(pads) == 1:
             return (None, pads[0])  # один геймпад: порт 1 пустой, геймпад во 2-м
-        return (pads[1], pads[0])  # два геймпада меняются местами
+        return (home[1], home[0])  # два геймпада меняются местами
 
     def _on_swap_ports(self, event: SwapPorts) -> None:
         session = self._session
@@ -308,9 +313,9 @@ class Console:
         if not emulator.supports_port_swap:
             log.info("Перестановка геймпада (%s): в %s не поддерживается", event.source, emulator.name)
             return
-        ports = self.next_ports(session.ports)
+        ports = self.next_ports(session.ports, session.home)
         log.info("Переставляю геймпад (%s): порты %s -> %s", event.source, session.ports, ports)
-        port = 2 if ports != NORMAL_PORTS else 1
+        port = 2 if ports != session.home else 1
         note = f"Геймпад в порту {port}"
         emulator.show_splash(session.game.title, note)  # закрываем экран, пока эмулятор перезапускается
         started = time.time()
@@ -325,7 +330,7 @@ class Console:
             self.notify("Не удалось перезапустить игру", str(e), "error")
             return
         self._set_session(Session(
-            next(self._ids), session.game, session.disc, session.disc, emulator, process, ports
+            next(self._ids), session.game, session.disc, session.disc, emulator, process, ports, session.home
         ))
         self._watch_process(self._session)
         self.notify(session.game.title, note, "info")
@@ -351,8 +356,9 @@ class Console:
             self._stop_session()
 
         emulator = self._emulators.for_game(game)
+        home = self._home_ports() if game.platform != "pc" else NORMAL_PORTS
         try:
-            process = emulator.launch(game, disc)
+            process = emulator.launch(game, disc, ports=home)
         except (LaunchError, OSError) as e:
             log.error("Не удалось запустить %s: %s", game.title, e)
             self.notify("Не удалось запустить игру", str(e), "error")
@@ -362,7 +368,7 @@ class Console:
         self.notify(title, "Загрузка…", "info")
         if process is None:
             return  # ПК-игру запустил Steam/ярлык — следить за ней не можем
-        self._set_session(Session(next(self._ids), game, disc, disc, emulator, process))
+        self._set_session(Session(next(self._ids), game, disc, disc, emulator, process, home, home))
         self._watch_process(self._session)
 
     def _stop_session(self) -> None:

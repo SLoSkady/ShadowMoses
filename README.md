@@ -23,6 +23,13 @@ put a disc in the tray, and the matching game starts from an SSD in an emulator,
   The emulator restarts and the game continues from the very same moment a few seconds later. Do it
   again to move the gamepad back. With two gamepads, the players trade places. The same command is in
   the tray menu.
+- **Controller sockets like on a real console:** the left socket on the case is player 1 and the right
+  one is player 2, whatever order the gamepads were plugged in. Windows gives XInput slots in plug-in
+  order, so the program asks the Xbox 360 driver (XUSB) which player LED each gamepad has and where it
+  sits in the USB tree. A socket is stored as a path inside the case's hub (`USB(1)#USB(4)`), which
+  does not change whichever PC port the hub is plugged into. Set it up once after assembling the case:
+  «Настроить гнёзда геймпадов.cmd» asks you to press a button on the left gamepad, then on the right
+  one, and saves `System\pad_sockets.json`. Without that file the order is the usual one.
 - **RESET button on the case:** an RP2040-Zero (no soldering) acts as a USB keyboard and presses F23 when the case button pushes its BOOT button; the program catches F23 globally and closes the game. Firmware: `firmware/reset_button`.
 - **Collection discs:** one disc for several games (`"collections"` in `library.json`). Inserting it shows a menu in the codec style; pick a game with the D-pad/stick or arrows, confirm with A/✕/Enter.
 - The Windows AutoPlay window does not pop up for the console's discs. Other discs and flash drives
@@ -39,6 +46,7 @@ SSD\
   Запустить консоль.cmd       "Start the console": run the program once
   Установить автозапуск.cmd   "Install autostart": start with Windows (see below)
   Удалить автозапуск.cmd      "Remove autostart"
+  Настроить гнёзда геймпадов.cmd  "Set up controller sockets": which socket is player 1 / player 2
   System\library.json         game list: disc label → disc image
   System\python\              embeddable Python from python.org (no Python install needed)
   System\app\shadowmoses\     the program itself
@@ -193,6 +201,7 @@ XInput gamepad.
 | `shadowmoses/drives.py` | watches the optical drives and reads disc labels |
 | `shadowmoses/emulators.py` | starts and closes PCSX2 / DuckStation / PC games, swaps discs |
 | `shadowmoses/gamepad.py` | the SELECT + START combination through XInput |
+| `shadowmoses/padports.py`, `padsetup.py` | controller sockets: which gamepad is player 1 / player 2 |
 | `shadowmoses/tray.py` | tray icon, menu, notifications, Windows device messages |
 | `shadowmoses/autoplay.py` | hides the Windows AutoPlay window for the console's discs (`IQueryCancelAutoPlay`) |
 | `shadowmoses/splash.py` | the codec-style splash screen shown while a game starts |
