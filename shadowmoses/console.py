@@ -7,11 +7,13 @@
 from __future__ import annotations
 
 import itertools
+import json
 import logging
 import queue
 import threading
 import time
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Callable
 
 from .emulators import NORMAL_PORTS, Emulator, LaunchError, Ports
@@ -53,7 +55,13 @@ class SwapPorts:
 
 @dataclass(frozen=True)
 class LaunchFromDrive:
-    """Запустить диск, который уже лежит в приводе (пункт меню / двойной щелчок по значку)."""
+    """Запустить диск, который уже лежит в приводе (пункт меню / двойной щелчок по значку).
+
+    quiet — запуск после перезапуска программы (--resume): если игра уже идёт или диска нет,
+    молча ничего не делаем.
+    """
+
+    quiet: bool = False
 
 
 @dataclass(frozen=True)
@@ -77,6 +85,54 @@ class Session:
 Notify = Callable[[str, str, str], None]  # (заголовок, текст, уровень: info / warning / error)
 
 
+class SessionStore:
+    """Файл с запущенной сейчас игрой.
+
+    Если программа упадёт или её перезапустят, эмулятор останется работать. По этому файлу новая
+    копия программы найдёт его и снова возьмёт под контроль (выход из игры, смена диска).
+    """
+
+    def __init__(self, path: Path, started: Callable[[int], int | None]):
+        self._path = path
+        self._started = started  # время запуска процесса по его номеру (winapi.process_started)
+
+    def save(self, session: Session) -> None:
+        pid = getattr(session.process, "pid", None)
+        started = self._started(pid) if pid else None
+        if started is None:
+            self.clear()
+            return
+        record = {
+            "pid": pid, "started": started, "game": session.game.id, "boot_disc": session.boot_disc.number,
+            "disc": session.disc.number, "ports": list(session.ports),
+        }
+        try:
+            self._path.parent.mkdir(parents=True, exist_ok=True)
+            self._path.write_text(json.dumps(record), encoding="utf-8")
+        except OSError as e:
+            log.warning("Не удалось записать %s: %s", self._path, e)
+
+    def clear(self) -> None:
+        try:
+            self._path.unlink(missing_ok=True)
+        except OSError as e:
+            log.warning("Не удалось удалить %s: %s", self._path, e)
+
+    def load(self) -> dict | None:
+        try:
+            record = json.loads(self._path.read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            return None
+        except (OSError, ValueError) as e:
+            log.warning("Не удалось прочитать %s: %s", self._path, e)
+            return None
+        required = {"pid": int, "started": int, "game": str, "boot_disc": int, "disc": int, "ports": list}
+        if not isinstance(record, dict) or any(not isinstance(record.get(k), t) for k, t in required.items()):
+            log.warning("Непонятная запись в %s: %r", self._path, record)
+            return None
+        return record
+
+
 class Console:
     def __init__(
         self,
@@ -87,6 +143,7 @@ class Console:
         watch_process: Callable[[Session], None] | None = None,
         pads: Callable[[], list[int]] = lambda: [0],
         choose: Callable[[str, list[str]], int | None] = lambda title, items: 0,
+        store: SessionStore | None = None,
     ):
         self._library = library
         self._emulators = emulators
@@ -95,6 +152,7 @@ class Console:
         self._watch_process = watch_process or self._start_exit_waiter
         self._pads = pads  # номера подключённых геймпадов (XInput)
         self._choose = choose  # меню выбора игры для дисков-сборников
+        self._store = store
         self._queue: queue.Queue = queue.Queue()
         self._session: Session | None = None
         self._ids = itertools.count(1)
@@ -121,6 +179,27 @@ class Console:
         self.post(_Shutdown())
         if self._thread:
             self._thread.join(timeout)
+
+    def adopt(self, record: dict, attach: Callable[[int, int], object | None]) -> bool:
+        """Взять под контроль игру, которую запустила прошлая копия программы (запись из SessionStore).
+
+        Вызывается до start(). attach(pid, время запуска) — открыть процесс, если он ещё жив.
+        """
+        game = self._library.game(record["game"])
+        process = attach(record["pid"], record["started"]) if game else None
+        if game is None or process is None:
+            if self._store:
+                self._store.clear()
+            return False
+        by_number = {d.number: d for d in game.discs}
+        boot = by_number.get(record["boot_disc"], game.discs[0])
+        disc = by_number.get(record["disc"], boot)
+        ports = tuple(record["ports"]) if len(record["ports"]) == 2 else NORMAL_PORTS
+        emulator = self._emulators.for_game(game)
+        log.info("Игра %s уже идёт (%s, pid %s) — беру её под контроль", game.title, emulator.name, record["pid"])
+        self._set_session(Session(next(self._ids), game, boot, disc, emulator, process, ports))
+        self._watch_process(self._session)
+        return True
 
     def known_disc(self) -> tuple[str, Game, Disc] | None:
         """Диск консоли, который сейчас лежит в каком-нибудь приводе."""
@@ -152,7 +231,7 @@ class Console:
         elif isinstance(event, GameExited):
             self._on_game_exited(event)
         elif isinstance(event, LaunchFromDrive):
-            self._on_launch_from_drive()
+            self._on_launch_from_drive(event.quiet)
         elif isinstance(event, SwapPorts):
             self._on_swap_ports(event)
         else:
@@ -190,9 +269,17 @@ class Console:
         session = self._session
         if session is not None and session.id == event.session_id:
             log.info("Игра закрыта: %s", session.game.title)
-            self._session = None
+            self._set_session(None)
 
-    def _on_launch_from_drive(self) -> None:
+    def _on_launch_from_drive(self, quiet: bool = False) -> None:
+        if quiet:
+            if self._session is not None:
+                log.info("После перезапуска: игра уже идёт, диск из привода не запускаю")
+                return
+            if not any(self._library.collection(label) for _d, label in self._discs_in_drives()) \
+                    and self.known_disc() is None:
+                return
+            log.info("После перезапуска: запускаю диск, который лежит в приводе")
         for _drive, label in self._discs_in_drives():
             if self._library.collection(label):
                 self._play_collection(label)
@@ -237,9 +324,9 @@ class Console:
             log.error("Не удалось перезапустить %s: %s", session.game.title, e)
             self.notify("Не удалось перезапустить игру", str(e), "error")
             return
-        self._session = Session(
+        self._set_session(Session(
             next(self._ids), session.game, session.disc, session.disc, emulator, process, ports
-        )
+        ))
         self._watch_process(self._session)
         self.notify(session.game.title, note, "info")
 
@@ -255,6 +342,7 @@ class Console:
                 session.process, game, session.boot_disc, session.disc, disc
             ):
                 session.disc = disc
+                self._set_session(session)
                 self.notify(game.title, f"Диск {disc.number}", "info")
                 return
             log.warning("Сменить диск на ходу не вышло — перезапускаю игру с диска %d", disc.number)
@@ -274,7 +362,7 @@ class Console:
         self.notify(title, "Загрузка…", "info")
         if process is None:
             return  # ПК-игру запустил Steam/ярлык — следить за ней не можем
-        self._session = Session(next(self._ids), game, disc, disc, emulator, process)
+        self._set_session(Session(next(self._ids), game, disc, disc, emulator, process))
         self._watch_process(self._session)
 
     def _stop_session(self) -> None:
@@ -285,7 +373,17 @@ class Console:
         try:
             session.emulator.stop(session.process)
         finally:
-            self._session = None
+            self._set_session(None)
+
+    def _set_session(self, session: Session | None) -> None:
+        """Запомнить текущую игру — в памяти и в файле (на случай перезапуска программы)."""
+        self._session = session
+        if self._store is None:
+            return
+        if session is None:
+            self._store.clear()
+        else:
+            self._store.save(session)
 
     def _start_exit_waiter(self, session: Session) -> None:
         def wait() -> None:

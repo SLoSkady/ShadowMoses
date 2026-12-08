@@ -7,6 +7,10 @@
 3. Создаёт в корне SSD «Запустить консоль.cmd», «Установить автозапуск.cmd», «Удалить автозапуск.cmd».
 4. Кладёт рядом с эмуляторами библиотеки Visual C++ (если их там ещё нет).
 5. Проверяет список игр.
+
+Перед копированием останавливает запускатель и программу (иначе запускатель перезапустит её
+посреди копирования, на полуобновлённых файлах). Если на этом компьютере стоит автозапуск,
+после копирования обновляет запускатель и запускает его снова.
 """
 
 from __future__ import annotations
@@ -24,6 +28,7 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
 
+from shadowmoses import install  # noqa: E402
 from shadowmoses.library import Library, LibraryError  # noqa: E402
 from shadowmoses.paths import Layout  # noqa: E402
 
@@ -127,6 +132,17 @@ def check_library(root: Path) -> None:
         print(f"  нет файла: {path}")
 
 
+def restart_autostart() -> None:
+    """Автозапуск стоит на этом компьютере — положить новый запускатель и запустить его."""
+    folder = install.install_dir()
+    if install.get_autostart() is None or not (folder / "python" / "pythonw.exe").is_file():
+        return
+    shutil.copy2(install.LAUNCHER_SOURCE, folder / "launcher.pyw")
+    subprocess.Popen([str(folder / "python" / "pythonw.exe"), str(folder / "launcher.pyw")], cwd=str(folder),
+                     creationflags=subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP, close_fds=True)
+    print(f"Запускатель обновлён и запущен: {folder}")
+
+
 def main() -> int:
     if not sys.stdout.isatty():
         sys.stdout.reconfigure(encoding="utf-8")
@@ -140,11 +156,13 @@ def main() -> int:
     if not layout.library_file.is_file():
         print(f"Нет {layout.library_file}: сначала создай список игр (пример — library.example.json)")
         return 1
+    install.stop_running()
     ensure_python(layout.system, args.python_zip)
     copy_app(layout.system)
     write_launchers(root)
     copy_vc_runtime(root)
     check_library(root)
+    restart_autostart()
     print("Готово")
     return 0
 

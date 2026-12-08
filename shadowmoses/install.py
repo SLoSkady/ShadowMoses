@@ -22,6 +22,7 @@ from ctypes import wintypes as wt
 from pathlib import Path
 
 from . import APP_NAME, winapi
+from .launcher import LAUNCHER_MUTEX, STOP_EVENT
 from .paths import Layout, RootNotFound, find_root
 from .tray import TrayWindow
 
@@ -49,16 +50,24 @@ def autostart_command(folder: Path) -> str:
 
 
 def stop_running(timeout: float = 10.0) -> None:
-    """Закрыть работающую программу через её невидимое окно (как «Выход» в меню)."""
-    hwnd = winapi.user32.FindWindowW(TrayWindow.CLASS_NAME, None)
-    if not hwnd:
-        return
-    log.info("Закрываю работающую программу")
-    winapi.post_close(hwnd)
-    deadline = time.monotonic() + timeout
-    while winapi.user32.FindWindowW(TrayWindow.CLASS_NAME, None) and time.monotonic() < deadline:
-        time.sleep(0.2)
-    time.sleep(1.0)  # запускатель выходит следом за программой
+    """Остановить запускатель и закрыть программу.
+
+    Сначала взводим событие «стоп» — иначе запускатель сразу запустит закрытую программу снова.
+    Потом закрываем программу через её невидимое окно и ждём, пока выйдет и запускатель.
+    """
+    event = winapi.set_named_event(STOP_EVENT)  # None — запускатель не работает (или старой версии)
+    try:
+        hwnd = winapi.user32.FindWindowW(TrayWindow.CLASS_NAME, None)
+        if hwnd:
+            log.info("Закрываю работающую программу")
+            winapi.post_close(hwnd)
+            deadline = time.monotonic() + timeout
+            while winapi.user32.FindWindowW(TrayWindow.CLASS_NAME, None) and time.monotonic() < deadline:
+                time.sleep(0.2)
+        if not winapi.wait_mutex_free(LAUNCHER_MUTEX, timeout):
+            log.warning("Запускатель не остановился за %s с", timeout)
+    finally:
+        winapi.close_handle(event)  # пока событие кто-то держит открытым, оно остаётся взведённым
 
 
 def _retry(action, attempts: int = 20, delay: float = 0.5):

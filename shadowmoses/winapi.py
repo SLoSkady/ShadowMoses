@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import ctypes
 import string
+import subprocess
 import time
 from ctypes import wintypes as wt
 
@@ -325,10 +326,141 @@ class SingleInstance:
     """Не даёт запустить программу второй раз (иначе две копии будут запускать игры одновременно)."""
 
     def __init__(self, name: str):
-        self._handle = kernel32.CreateMutexW(None, False, name)
+        # Мьютексом владеем: тогда запускатель может ждать его освобождения (то есть выхода программы)
+        self._handle = kernel32.CreateMutexW(None, True, name)
         self.already_running = ctypes.get_last_error() == ERROR_ALREADY_EXISTS
 
     def release(self) -> None:
         if self._handle:
+            if not self.already_running:
+                kernel32.ReleaseMutex(self._handle)
             kernel32.CloseHandle(self._handle)
             self._handle = None
+
+
+# --- чужие процессы и события -------------------------------------------------
+
+SYNCHRONIZE = 0x00100000
+PROCESS_TERMINATE = 0x0001
+PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+EVENT_MODIFY_STATE = 0x0002
+STILL_ACTIVE = 259
+WAIT_OBJECT_0 = 0
+WAIT_ABANDONED = 0x80
+WAIT_TIMEOUT = 0x102
+INFINITE = 0xFFFFFFFF
+
+kernel32.OpenProcess.argtypes = [wt.DWORD, wt.BOOL, wt.DWORD]
+kernel32.OpenProcess.restype = wt.HANDLE
+kernel32.GetProcessTimes.argtypes = [wt.HANDLE] + [ctypes.POINTER(wt.FILETIME)] * 4
+kernel32.GetProcessTimes.restype = wt.BOOL
+kernel32.GetExitCodeProcess.argtypes = [wt.HANDLE, ctypes.POINTER(wt.DWORD)]
+kernel32.GetExitCodeProcess.restype = wt.BOOL
+kernel32.TerminateProcess.argtypes = [wt.HANDLE, wt.UINT]
+kernel32.TerminateProcess.restype = wt.BOOL
+kernel32.WaitForSingleObject.argtypes = [wt.HANDLE, wt.DWORD]
+kernel32.WaitForSingleObject.restype = wt.DWORD
+kernel32.OpenEventW.argtypes = [wt.DWORD, wt.BOOL, wt.LPCWSTR]
+kernel32.OpenEventW.restype = wt.HANDLE
+kernel32.SetEvent.argtypes = [wt.HANDLE]
+kernel32.SetEvent.restype = wt.BOOL
+kernel32.OpenMutexW.argtypes = [wt.DWORD, wt.BOOL, wt.LPCWSTR]
+kernel32.OpenMutexW.restype = wt.HANDLE
+kernel32.ReleaseMutex.argtypes = [wt.HANDLE]
+kernel32.ReleaseMutex.restype = wt.BOOL
+
+
+def _creation_time(handle) -> int:
+    times = [wt.FILETIME() for _ in range(4)]
+    if not kernel32.GetProcessTimes(handle, *(ctypes.byref(t) for t in times)):
+        return 0
+    return (times[0].dwHighDateTime << 32) | times[0].dwLowDateTime
+
+
+def process_started(pid: int) -> int | None:
+    """Время запуска процесса (по нему отличаем «тот самый» процесс от нового с тем же номером)."""
+    handle = kernel32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, pid)
+    if not handle:
+        return None
+    try:
+        return _creation_time(handle) or None
+    finally:
+        kernel32.CloseHandle(handle)
+
+
+class AttachedProcess:
+    """Уже работающий процесс, запущенный не нами (или прошлой копией программы).
+
+    Умеет то же, что нужно от subprocess.Popen: pid, poll(), wait(), kill(), returncode.
+    """
+
+    def __init__(self, pid: int, handle):
+        self.pid = pid
+        self._handle = handle
+        self.returncode = None
+
+    @classmethod
+    def open(cls, pid: int, started: int) -> AttachedProcess | None:
+        """Открыть процесс, если он ещё жив и это тот же процесс (совпадает время запуска)."""
+        handle = kernel32.OpenProcess(SYNCHRONIZE | PROCESS_TERMINATE | PROCESS_QUERY_LIMITED_INFORMATION,
+                                      False, pid)
+        if not handle:
+            return None
+        process = cls(pid, handle)
+        if _creation_time(handle) != started or process.poll() is not None:
+            process.close()
+            return None
+        return process
+
+    def poll(self):
+        if self.returncode is None and self._handle:
+            code = wt.DWORD()
+            if kernel32.GetExitCodeProcess(self._handle, ctypes.byref(code)) and code.value != STILL_ACTIVE:
+                self.returncode = code.value
+        return self.returncode
+
+    def wait(self, timeout: float | None = None):
+        ms = INFINITE if timeout is None else int(timeout * 1000)
+        if self._handle and kernel32.WaitForSingleObject(self._handle, ms) == WAIT_TIMEOUT:
+            raise subprocess.TimeoutExpired(f"pid {self.pid}", timeout)
+        return self.poll()
+
+    def kill(self) -> None:
+        if self._handle and self.poll() is None:
+            kernel32.TerminateProcess(self._handle, 1)
+
+    terminate = kill
+
+    def close(self) -> None:
+        if self._handle:
+            kernel32.CloseHandle(self._handle)
+            self._handle = None
+
+
+def set_named_event(name: str) -> int | None:
+    """Взвести именованное событие. Возвращает дескриптор (его нужно закрыть) или None, если события нет."""
+    handle = kernel32.OpenEventW(EVENT_MODIFY_STATE | SYNCHRONIZE, False, name)
+    if not handle:
+        return None
+    kernel32.SetEvent(handle)
+    return handle
+
+
+def wait_mutex_free(name: str, timeout: float) -> bool:
+    """Дождаться, пока именованный мьютекс освободят (программа, которая его держит, закроется)."""
+    handle = kernel32.OpenMutexW(SYNCHRONIZE, False, name)
+    if not handle:
+        return True  # такого мьютекса нет — никто его не держит
+    try:
+        result = kernel32.WaitForSingleObject(handle, int(timeout * 1000))
+        if result in (WAIT_OBJECT_0, WAIT_ABANDONED):
+            kernel32.ReleaseMutex(handle)
+            return True
+        return False
+    finally:
+        kernel32.CloseHandle(handle)
+
+
+def close_handle(handle) -> None:
+    if handle:
+        kernel32.CloseHandle(handle)

@@ -12,7 +12,7 @@ from pathlib import Path
 
 from . import APP_NAME, __version__, picker, winapi
 from .autoplay import AutoPlayBlocker
-from .console import Console, DiscInserted, DiscRemoved, ExitRequested, LaunchFromDrive, SwapPorts
+from .console import Console, DiscInserted, DiscRemoved, ExitRequested, LaunchFromDrive, SessionStore, SwapPorts
 from .drives import DriveWatcher
 from .emulators import NORMAL_PORTS, Emulators
 from .gamepad import SWAP_COMBO, ComboWatcher, XInput
@@ -25,13 +25,17 @@ log = logging.getLogger("shadowmoses")
 
 ICON_PATH = Path(__file__).with_name("assets") / "console.ico"
 MUTEX_NAME = "Local\\ShadowMoses.Console"
-EXIT_SSD_LOST = 10  # запускатель (launcher.py) по этому коду понимает, что SSD нужно ждать снова
+# Коды выхода для запускателя (launcher.py)
+EXIT_SSD_LOST = 10         # SSD пропал — запускатель ждёт его снова
+EXIT_ALREADY_RUNNING = 11  # программа уже работает — запускатель ждёт, пока её закроют
+EXIT_RESTART = 12          # пункт меню «Перезапустить программу»
 
 MENU_TITLE = 1000
 MENU_LAUNCH = 1001
 MENU_CLOSE_GAME = 1002
 MENU_LOG = 1003
 MENU_SWAP_PORTS = 1004
+MENU_RESTART = 1098
 MENU_QUIT = 1099
 
 
@@ -41,6 +45,10 @@ def parse_args(argv: list[str] | None) -> argparse.Namespace:
     parser.add_argument("--dry-run", action="store_true", help="ничего не запускать, только писать в журнал")
     parser.add_argument("--debug", action="store_true", help="подробный журнал и вывод в консоль")
     parser.add_argument("--quit-after", type=float, metavar="СЕК", help="выйти через N секунд (для проверок)")
+    parser.add_argument("--launcher", action="store_true",
+                        help="программу запустил запускатель автозапуска: он перезапустит её после выхода")
+    parser.add_argument("--resume", action="store_true",
+                        help="перезапуск после сбоя: сразу запустить диск, который лежит в приводе")
     return parser.parse_args(argv)
 
 
@@ -63,7 +71,7 @@ def main(argv: list[str] | None = None) -> int:
 
     instance = winapi.SingleInstance(MUTEX_NAME)
     if instance.already_running:
-        return 0  # программа уже работает в трее — вторая копия не нужна
+        return EXIT_ALREADY_RUNNING  # программа уже работает в трее — вторая копия не нужна
 
     try:
         root = find_root(args.root)
@@ -73,7 +81,8 @@ def main(argv: list[str] | None = None) -> int:
 
     layout = Layout(root)
     log_file = setup_logging(layout.logs, args.debug)
-    log.info("%s %s запущен, SSD: %s%s", APP_NAME, __version__, root, " (проверочный режим)" if args.dry_run else "")
+    log.info("%s %s запущен, SSD: %s%s%s", APP_NAME, __version__, root, " (проверочный режим)" if args.dry_run else "",
+             " (перезапуск)" if args.resume else "")
 
     try:
         library = Library.load(layout.library_file, root)
@@ -89,6 +98,8 @@ def main(argv: list[str] | None = None) -> int:
     emulators.prepare_all()
 
     watcher: DriveWatcher | None = None
+    # какая игра запущена — чтобы после перезапуска программы снова взять её под контроль
+    store = None if args.dry_run else SessionStore(layout.runtime / "session.json", winapi.process_started)
     xinput = XInput.load()
     console = Console(
         library,
@@ -97,7 +108,11 @@ def main(argv: list[str] | None = None) -> int:
         pads=xinput.connected if xinput else (lambda: [0]),
         # меню выбора игры для дисков-сборников рисуется в окне заставки (splash создаётся ниже)
         choose=lambda title, items: picker.choose(splash if splash.hwnd else None, xinput, title, items),
+        store=store,
     )
+    record = store.load() if store else None
+    if record is not None:
+        console.adopt(record, winapi.AttachedProcess.open)  # игра осталась от прошлой копии программы
     watcher = DriveWatcher(
         on_insert=lambda d: console.post(DiscInserted(d.drive, d.label)),
         on_remove=lambda d: console.post(DiscRemoved(d.drive, d.label)),
@@ -120,6 +135,8 @@ def main(argv: list[str] | None = None) -> int:
         combo=SWAP_COMBO,
     )
 
+    exit_code = 0
+
     def build_menu():
         session = console.session
         disc = console.known_disc()
@@ -131,7 +148,9 @@ def main(argv: list[str] | None = None) -> int:
                 items.append((MENU_SWAP_PORTS, f"Переставить геймпад в порт {3 - port}", True))
         launch_text = f"Запустить диск: {disc[1].title}" if disc else "Запустить диск (в приводе нет диска)"
         items.append((MENU_LAUNCH, launch_text, disc is not None))
-        items += [None, (MENU_LOG, "Открыть журнал", True), (MENU_QUIT, "Выход", True)]
+        # Из-под запускателя «Выход» не нужен: он всё равно запустит программу снова
+        last = (MENU_RESTART, "Перезапустить программу", True) if args.launcher else (MENU_QUIT, "Выход", True)
+        items += [None, (MENU_LOG, "Открыть журнал", True), last]
         return items
 
     def on_command(command: int) -> None:
@@ -143,10 +162,13 @@ def main(argv: list[str] | None = None) -> int:
             console.post(SwapPorts("меню"))
         elif command == MENU_LOG:
             os.startfile(log_file)
+        elif command == MENU_RESTART:
+            nonlocal exit_code
+            exit_code = EXIT_RESTART
+            log.info("Перезапуск программы (меню)")
+            tray.close()
         elif command == MENU_QUIT:
             tray.close()
-
-    exit_code = 0
 
     def on_ssd_lost() -> None:
         nonlocal exit_code
@@ -176,6 +198,12 @@ def main(argv: list[str] | None = None) -> int:
 
     console.start()
     watcher.start()
+    if args.resume:
+        def resume() -> None:
+            watcher.ready.wait(15)  # сначала программа должна узнать, что лежит в приводах
+            console.post(LaunchFromDrive(quiet=True))
+
+        threading.Thread(target=resume, name="resume", daemon=True).start()
     combo.start()
     swap_combo.start()
     monitor.start()

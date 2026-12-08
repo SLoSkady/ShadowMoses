@@ -73,6 +73,16 @@ On the PC the console will live with, double-click **«Установить ав
 - the launcher waits until the SSD is connected (any drive letter) and starts the program right from
   it. If the SSD is unplugged, the program closes itself and the launcher waits again. The program
   always runs from the SSD, so there is nothing to update on the PC.
+- if the program closes or crashes, the launcher starts it again after 3 seconds. If it fails to
+  start several times in a row, the pauses grow (3 s → 30 s → 2 min → 5 min), and on the third
+  failure a message points to the log. The tray menu shows "Restart program" instead of "Quit";
+- after such a restart the program launches the disc that is in the drive. If the game is still
+  running, the program takes it back under control (`System\runtime\session.json`) instead of
+  starting it twice. After the PC boots, a disc left in the drive is not launched.
+
+Installing, removing autostart and `deploy.py` first stop the launcher (Windows event
+`ShadowMoses.Stop`) and then close the program. After copying, `deploy.py` updates the launcher on
+this PC and starts it again.
 
 «Удалить автозапуск.cmd» removes all of this from the PC and leaves the SSD untouched.
 

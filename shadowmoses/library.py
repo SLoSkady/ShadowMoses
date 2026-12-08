@@ -64,6 +64,9 @@ class Library:
     def collection(self, label: str) -> Collection | None:
         return self._collections.get(normalize_label(label))
 
+    def game(self, game_id: str) -> Game | None:
+        return next((g for g in self.games if g.id == game_id), None)
+
     def knows(self, label: str) -> bool:
         """Диск консоли — обычный или сборник."""
         return self.lookup(label) is not None or self.collection(label) is not None

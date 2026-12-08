@@ -1,8 +1,9 @@
+import tempfile
 import unittest
 from pathlib import Path
 
 from shadowmoses.console import (
-    Console, DiscInserted, DiscRemoved, ExitRequested, GameExited, LaunchFromDrive, SwapPorts,
+    Console, DiscInserted, DiscRemoved, ExitRequested, GameExited, LaunchFromDrive, Session, SessionStore, SwapPorts,
 )
 from shadowmoses.emulators import LaunchError
 from shadowmoses.library import Library
@@ -238,6 +239,128 @@ class SwapPortsTests(ConsoleTests.__base__):
     def test_nothing_running(self):
         self.console.handle(SwapPorts("тест"))
         self.assertEqual(self.ps1.launched, [])
+
+
+
+class MemoryStore:
+    """SessionStore без файла: просто запоминает, что сохранили."""
+
+    def __init__(self):
+        self.saved = []
+        self.cleared = 0
+
+    def save(self, session):
+        self.saved.append((session.game.id, session.disc.number))
+
+    def clear(self):
+        self.cleared += 1
+
+
+class RestartTests(ConsoleTests.__base__):
+    """Программу перезапустили: игра осталась от прошлой копии, диск лежит в приводе."""
+
+    def setUp(self):
+        ConsoleTests.setUp(self)
+        self.store = MemoryStore()
+        self.console = Console(
+            LIBRARY, self.emulators,
+            discs_in_drives=lambda: self.discs,
+            notify=lambda title, text, level="info": self.notes.append((title, text, level)),
+            watch_process=self.watched.append,
+            store=self.store,
+        )
+
+    def record(self, **changes):
+        return {"pid": 42, "started": 7, "game": "mgs1", "boot_disc": 1, "disc": 2, "ports": [None, 0], **changes}
+
+    def test_running_game_is_adopted(self):
+        attached = []
+        process = FakeProcess()
+        ok = self.console.adopt(self.record(), lambda pid, started: attached.append((pid, started)) or process)
+        self.assertTrue(ok)
+        self.assertEqual(attached, [(42, 7)])
+        session = self.console.session
+        self.assertIs(session.process, process)
+        self.assertIs(session.emulator, self.ps1)
+        self.assertEqual((session.boot_disc.number, session.disc.number, session.ports), (1, 2, (None, 0)))
+        self.assertEqual(self.watched, [session])
+        self.assertEqual(self.ps1.launched, [])
+
+    def test_adopted_game_can_be_closed(self):
+        self.console.adopt(self.record(), lambda pid, started: FakeProcess())
+        process = self.console.session.process
+        self.console.handle(ExitRequested("кнопка RESET"))
+        self.assertEqual(self.ps1.stopped, [process])
+        self.assertIsNone(self.console.session)
+
+    def test_finished_game_is_forgotten(self):
+        self.assertFalse(self.console.adopt(self.record(), lambda pid, started: None))
+        self.assertIsNone(self.console.session)
+        self.assertEqual(self.store.cleared, 1)
+
+    def test_unknown_game_is_forgotten(self):
+        self.assertFalse(self.console.adopt(self.record(game="deleted"), lambda pid, started: FakeProcess()))
+        self.assertEqual(self.store.cleared, 1)
+
+    def test_store_follows_the_session(self):
+        self.console.handle(DiscInserted("E:", "MGS1_DISC1"))
+        self.console.handle(DiscInserted("E:", "MGS1_DISC2"))
+        self.assertEqual(self.store.saved, [("mgs1", 1), ("mgs1", 2)])
+        self.console.handle(GameExited(self.console.session.id))
+        self.assertEqual(self.store.cleared, 1)
+        self.console.handle(DiscInserted("E:", "MGS2"))
+        self.console.handle(ExitRequested("меню"))
+        self.assertEqual(self.store.cleared, 2)
+
+    def test_resume_launches_disc_from_drive(self):
+        self.discs = [("E:", "TEKKEN5")]
+        self.console.handle(LaunchFromDrive(quiet=True))
+        self.assertEqual(self.ps2.launched, [("tekken5", 1)])
+
+    def test_resume_without_disc_is_silent(self):
+        self.console.handle(LaunchFromDrive(quiet=True))
+        self.assertEqual(self.notes, [])
+
+    def test_resume_does_not_start_second_copy(self):
+        self.discs = [("E:", "MGS1_DISC2")]
+        self.console.adopt(self.record(), lambda pid, started: FakeProcess())
+        self.console.handle(LaunchFromDrive(quiet=True))
+        self.assertEqual(self.ps1.launched, [])
+        self.assertEqual(self.ps1.changes, [])
+
+
+class SessionStoreTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.path = Path(tmp.name) / "runtime" / "session.json"
+        self.store = SessionStore(self.path, started=lambda pid: 1234 if pid == 1 else None)
+
+    def session(self, pid=1):
+        process = FakeProcess()
+        process.pid = pid
+        game = LIBRARY.game("mgs1")
+        return Session(5, game, game.discs[0], game.discs[1], FakeEmulator(), process, (None, 0))
+
+    def test_round_trip(self):
+        self.store.save(self.session())
+        self.assertEqual(self.store.load(), {
+            "pid": 1, "started": 1234, "game": "mgs1", "boot_disc": 1, "disc": 2, "ports": [None, 0],
+        })
+        self.store.clear()
+        self.assertIsNone(self.store.load())
+        self.store.clear()  # второй раз — без ошибки
+
+    def test_process_already_gone_is_not_saved(self):
+        self.store.save(self.session(pid=99))
+        self.assertFalse(self.path.exists())
+
+    def test_broken_file_is_ignored(self):
+        self.path.parent.mkdir(parents=True)
+        for text in ("{not json", '{"pid": "1"}', "[]"):
+            self.path.write_text(text, encoding="utf-8")
+            with self.assertLogs("shadowmoses.console", "WARNING"):
+                self.assertIsNone(self.store.load())
 
 
 if __name__ == "__main__":
