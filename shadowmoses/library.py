@@ -1,4 +1,4 @@
-"""Список игр: какая метка диска какую игру запускает (файл System/library.json)."""
+﻿"""Список игр: какая метка диска какую игру запускает (файл System/library.json)."""
 
 from __future__ import annotations
 
@@ -39,16 +39,34 @@ class Game:
         return len(self.discs) > 1
 
 
+@dataclass(frozen=True)
+class Collection:
+    """Сборник: один диск — несколько игр, при вставке показывается меню выбора."""
+
+    label: str
+    title: str
+    games: tuple[Game, ...]
+
+
 class Library:
-    def __init__(self, games: list[Game]):
+    def __init__(self, games: list[Game], collections: list[Collection] | None = None):
         self.games = games
+        self.collections = list(collections or [])
         self._by_label: dict[str, tuple[Game, Disc]] = {}
         for game in games:
             for disc in game.discs:
                 self._by_label[disc.label] = (game, disc)
+        self._collections = {c.label: c for c in self.collections}
 
     def lookup(self, label: str) -> tuple[Game, Disc] | None:
         return self._by_label.get(normalize_label(label))
+
+    def collection(self, label: str) -> Collection | None:
+        return self._collections.get(normalize_label(label))
+
+    def knows(self, label: str) -> bool:
+        """Диск консоли — обычный или сборник."""
+        return self.lookup(label) is not None or self.collection(label) is not None
 
     def missing_files(self) -> list[Path]:
         return [d.image for g in self.games for d in g.discs if d.image is not None and not d.image.is_file()]
@@ -109,4 +127,27 @@ class Library:
                         image_path = root / image_path
                 discs.append(Disc(label=label, number=number, image=image_path))
             games.append(Game(id=game_id, title=title, platform=platform, discs=tuple(discs), command=command))
-        return cls(games)
+        by_id = {g.id: g for g in games}
+        collections: list[Collection] = []
+        raw_collections = data.get("collections", [])
+        if not isinstance(raw_collections, list):
+            raise LibraryError('"collections" должен быть списком')
+        for n, raw in enumerate(raw_collections, start=1):
+            where = f"сборник №{n}"
+            if not isinstance(raw, dict):
+                raise LibraryError(f"{where}: ожидается объект {{...}}")
+            label = normalize_label(str(raw.get("label", "")))
+            if not label:
+                raise LibraryError(f'{where}: нет поля "label"')
+            if label in labels:
+                raise LibraryError(f'{where}: метка {label} уже занята игрой "{labels[label]}"')
+            labels[label] = f"сборник {label}"
+            ids_in = raw.get("games")
+            if not isinstance(ids_in, list) or len(ids_in) < 2:
+                raise LibraryError(f'{where} ({label}): в "games" нужны хотя бы две игры')
+            missing = [i for i in ids_in if i not in by_id]
+            if missing:
+                raise LibraryError(f'{where} ({label}): нет игр с id {", ".join(map(str, missing))}')
+            collections.append(Collection(label=label, title=str(raw.get("title") or label),
+                                          games=tuple(by_id[i] for i in ids_in)))
+        return cls(games, collections)

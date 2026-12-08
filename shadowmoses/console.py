@@ -1,4 +1,4 @@
-"""Логика «консоли»: что делать, когда вставили диск, попросили выйти из игры и т. д.
+﻿"""Логика «консоли»: что делать, когда вставили диск, попросили выйти из игры и т. д.
 
 Все события складываются в одну очередь и обрабатываются строго по одному,
 поэтому два диска или две команды никогда не «перебьют» друг друга.
@@ -86,6 +86,7 @@ class Console:
         notify: Notify | None = None,
         watch_process: Callable[[Session], None] | None = None,
         pads: Callable[[], list[int]] = lambda: [0],
+        choose: Callable[[str, list[str]], int | None] = lambda title, items: 0,
     ):
         self._library = library
         self._emulators = emulators
@@ -93,6 +94,7 @@ class Console:
         self.notify: Notify = notify or (lambda title, text, level="info": None)
         self._watch_process = watch_process or self._start_exit_waiter
         self._pads = pads  # номера подключённых геймпадов (XInput)
+        self._choose = choose  # меню выбора игры для дисков-сборников
         self._queue: queue.Queue = queue.Queue()
         self._session: Session | None = None
         self._ids = itertools.count(1)
@@ -157,12 +159,26 @@ class Console:
             log.warning("Неизвестное событие: %r", event)
 
     def _on_disc_inserted(self, event: DiscInserted) -> None:
+        if self._library.collection(event.label):
+            self._play_collection(event.label)
+            return
         found = self._library.lookup(event.label)
         if not found:
             log.info("Диск %s (%s) не из нашей библиотеки — ничего не делаем", event.label, event.drive)
             return
         game, disc = found
         self._play(game, disc)
+
+    def _play_collection(self, label: str) -> None:
+        """Диск-сборник: спросить, в какую из игр играть, и запустить её."""
+        collection = self._library.collection(label)
+        if self._session is not None:
+            self._stop_session()  # меню рисуется поверх всего — сначала закрываем текущую игру
+        choice = self._choose(collection.title, [g.title for g in collection.games])
+        if choice is None:
+            return
+        game = collection.games[choice]
+        self._play(game, game.discs[0])
 
     def _on_exit_requested(self, event: ExitRequested) -> None:
         if self._session is None:
@@ -177,6 +193,10 @@ class Console:
             self._session = None
 
     def _on_launch_from_drive(self) -> None:
+        for _drive, label in self._discs_in_drives():
+            if self._library.collection(label):
+                self._play_collection(label)
+                return
         found = self.known_disc()
         if found is None:
             self.notify("Shadow Moses", "В приводе нет диска консоли", "warning")

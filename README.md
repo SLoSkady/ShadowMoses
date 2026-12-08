@@ -24,6 +24,7 @@ put a disc in the tray, and the matching game starts from an SSD in an emulator,
   again to move the gamepad back. With two gamepads, the players trade places. The same command is in
   the tray menu.
 - **RESET button on the case:** an RP2040-Zero (no soldering) acts as a USB keyboard and presses F23 when the case button pushes its BOOT button; the program catches F23 globally and closes the game. Firmware: `firmware/reset_button`.
+- **Collection discs:** one disc for several games (`"collections"` in `library.json`). Inserting it shows a menu in the codec style; pick a game with the D-pad/stick or arrows, confirm with A/✕/Enter.
 - The Windows AutoPlay window does not pop up for the console's discs. Other discs and flash drives
   work as usual.
 - While a game is starting, the screen shows a codec-style splash: the 140.85 frequency on a green

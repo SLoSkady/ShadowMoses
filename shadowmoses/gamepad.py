@@ -1,4 +1,4 @@
-"""Геймпады: следим за комбинацией выхода из игры (зажать SELECT + START)."""
+﻿"""Геймпады: следим за комбинацией выхода из игры (зажать SELECT + START)."""
 
 from __future__ import annotations
 
@@ -53,6 +53,13 @@ class XInput:
                 continue
         log.warning("XInput не найден — выход из игры с геймпада работать не будет")
         return None
+
+    def stick_y(self, index: int) -> int:
+        """Положение левого стика по вертикали (−32768…32767), 0 — если геймпада нет."""
+        state = XINPUT_STATE()
+        if self._get_state(index, ctypes.byref(state)) != 0:
+            return 0
+        return state.Gamepad.sThumbLY
 
     def buttons(self, index: int) -> int | None:
         """Нажатые кнопки геймпада или None, если геймпада с таким номером нет."""

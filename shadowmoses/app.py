@@ -10,7 +10,7 @@ import threading
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
 
-from . import APP_NAME, __version__, winapi
+from . import APP_NAME, __version__, picker, winapi
 from .autoplay import AutoPlayBlocker
 from .console import Console, DiscInserted, DiscRemoved, ExitRequested, LaunchFromDrive, SwapPorts
 from .drives import DriveWatcher
@@ -95,6 +95,8 @@ def main(argv: list[str] | None = None) -> int:
         emulators,
         discs_in_drives=lambda: [(d.drive, d.label) for d in watcher.snapshot()] if watcher else [],
         pads=xinput.connected if xinput else (lambda: [0]),
+        # меню выбора игры для дисков-сборников рисуется в окне заставки (splash создаётся ниже)
+        choose=lambda title, items: picker.choose(splash if splash.hwnd else None, xinput, title, items),
     )
     watcher = DriveWatcher(
         on_insert=lambda d: console.post(DiscInserted(d.drive, d.label)),
@@ -169,7 +171,7 @@ def main(argv: list[str] | None = None) -> int:
     )
     console.notify = tray.notify
     # Окно «Автозапуск» Windows убираем только для дисков консоли.
-    autoplay = AutoPlayBlocker(should_cancel=lambda path, label: library.lookup(label) is not None)
+    autoplay = AutoPlayBlocker(should_cancel=lambda path, label: library.knows(label))
     splash = Splash()
 
     console.start()

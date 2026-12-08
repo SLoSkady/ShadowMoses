@@ -1,4 +1,4 @@
-"""Заставка «кодек»: пока эмулятор запускается или перезапускается, экран закрыт чёрным окном
+﻿"""Заставка «кодек»: пока эмулятор запускается или перезапускается, экран закрыт чёрным окном
 с зелёной частотой 140.85, как у кодека в Metal Gear Solid, и названием игры.
 
 Окно поверх всех, но не забирает фокус и пропускает щелчки мыши насквозь, поэтому игре не мешает.
@@ -150,6 +150,8 @@ class Splash:
         self.hwnd = None
         self._title = ""
         self._subtitle = ""
+        self._items: list[str] = []  # непустой — показываем меню выбора игры вместо кодека
+        self._selected = 0
         self._autohide_ms = int(autohide * 1000)
         self._wndproc = winapi.WNDPROC(self._window_proc)
 
@@ -176,7 +178,20 @@ class Splash:
     def show(self, title: str, subtitle: str = "Загрузка…") -> None:
         if self.hwnd:
             self._title, self._subtitle = title, subtitle
+            self._items = []
             user32.PostMessageW(self.hwnd, WM_SPLASH_SHOW, 0, 0)
+
+    def show_menu(self, title: str, items: list[str], selected: int, hint: str) -> None:
+        """Меню выбора игры сборника в том же стиле. Пока оно открыто, окно само не прячется."""
+        if self.hwnd:
+            self._title, self._subtitle = title, hint
+            self._items, self._selected = list(items), selected
+            user32.PostMessageW(self.hwnd, WM_SPLASH_SHOW, 1, 0)
+
+    def select(self, selected: int) -> None:
+        if self.hwnd and self._items:
+            self._selected = selected
+            user32.InvalidateRect(self.hwnd, None, False)
 
     def hide(self) -> None:
         if self.hwnd:
@@ -195,7 +210,10 @@ class Splash:
                 width, height = user32.GetSystemMetrics(SM_CXSCREEN), user32.GetSystemMetrics(SM_CYSCREEN)
                 user32.SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, width, height, SWP_NOACTIVATE | SWP_SHOWWINDOW)
                 user32.InvalidateRect(hwnd, None, True)
-                user32.SetTimer(hwnd, TIMER_AUTOHIDE, self._autohide_ms, None)
+                if wparam:  # меню: прячет его тот, кто открыл, а не таймер
+                    user32.KillTimer(hwnd, TIMER_AUTOHIDE)
+                else:
+                    user32.SetTimer(hwnd, TIMER_AUTOHIDE, self._autohide_ms, None)
                 return 0
             if msg in (WM_SPLASH_HIDE, WM_TIMER):
                 user32.KillTimer(hwnd, TIMER_AUTOHIDE)
@@ -211,6 +229,9 @@ class Splash:
         return user32.DefWindowProcW(hwnd, msg, wparam, lparam)
 
     def _paint(self, hwnd) -> None:
+        if self._items:
+            self._paint_menu(hwnd)
+            return
         ps = PAINTSTRUCT()
         hdc = user32.BeginPaint(hwnd, ctypes.byref(ps))
         try:
@@ -240,3 +261,57 @@ class Splash:
                 gdi32.DeleteObject(font)
         finally:
             user32.EndPaint(hwnd, ctypes.byref(ps))
+
+    def _paint_menu(self, hwnd) -> None:
+        ps = PAINTSTRUCT()
+        hdc = user32.BeginPaint(hwnd, ctypes.byref(ps))
+        try:
+            client = wt.RECT()
+            user32.GetClientRect(hwnd, ctypes.byref(client))
+            width, height = client.right, client.bottom
+            brushes = {color: gdi32.CreateSolidBrush(color) for color in (BLACK, GREEN, DIM_GREEN)}
+            try:
+                user32.FillRect(hdc, ctypes.byref(client), brushes[BLACK])
+                for (left, top, right, bottom), highlight in menu_layout(width, height, len(self._items),
+                                                                         self._selected):
+                    frame = brushes[GREEN if highlight else DIM_GREEN]
+                    t = max(2, height // 300)
+                    for r in ((left, top, right, top + t), (left, bottom - t, right, bottom),
+                              (left, top, left + t, bottom), (right - t, top, right, bottom)):
+                        user32.FillRect(hdc, ctypes.byref(wt.RECT(*r)), frame)
+            finally:
+                for brush in brushes.values():
+                    gdi32.DeleteObject(brush)
+            gdi32.SetBkMode(hdc, TRANSPARENT)
+            rows = menu_layout(width, height, len(self._items), self._selected)
+            texts = [(self._title.upper(), height // 16, (0, height * 12 // 100, width, height * 24 // 100), GREEN)]
+            for i, ((left, top, right, bottom), highlight) in enumerate(rows):
+                label = ("▶  " if highlight else "") + self._items[i]
+                texts.append((label, (bottom - top) * 45 // 100, (left, top, right, bottom),
+                              GREEN if highlight else DIM_GREEN_TEXT))
+            texts.append((self._subtitle, height // 34, (0, height * 86 // 100, width, height * 94 // 100), DIM_GREEN_TEXT))
+            for text, size, (left, top, right, bottom), color in texts:
+                gdi32.SetTextColor(hdc, color)
+                font = gdi32.CreateFontW(size, 0, 0, 0, FW_BOLD, 0, 0, 0, 1, 0, 0, 4, 0, "Consolas")
+                old = gdi32.SelectObject(hdc, font)
+                rect = wt.RECT(left, top, right, bottom)
+                user32.DrawTextW(hdc, text, -1, ctypes.byref(rect), DT_CENTER | DT_SINGLELINE | DT_VCENTER)
+                gdi32.SelectObject(hdc, old)
+                gdi32.DeleteObject(font)
+        finally:
+            user32.EndPaint(hwnd, ctypes.byref(ps))
+
+
+DIM_GREEN_TEXT = 0x4E8F3E  # неактивные пункты меню и подсказка
+
+
+def menu_layout(width: int, height: int, count: int, selected: int) -> list[tuple[tuple[int, int, int, int], bool]]:
+    """Рамки пунктов меню: (прямоугольник, выбран ли). Отдельно — чтобы проверять в тестах."""
+    row_h = height // 9
+    gap = row_h // 4
+    w = width * 6 // 10
+    total = count * row_h + (count - 1) * gap
+    top = (height - total) // 2 + height // 20
+    left = (width - w) // 2
+    return [((left, top + i * (row_h + gap), left + w, top + i * (row_h + gap) + row_h), i == selected)
+            for i in range(count)]
