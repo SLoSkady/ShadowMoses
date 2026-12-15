@@ -101,6 +101,17 @@ class FakeMci:
         self.log.append(("restart",))
         self.state = "playing"
 
+    def play_from(self, seconds):
+        self.log.append(("from", round(seconds, 1)))
+        self.state = "playing"
+
+    def seek(self, seconds):
+        self.log.append(("seek", round(seconds, 1)))
+        self.state = "stopped"
+
+    def length(self):
+        return 180.0
+
     def resume(self):
         self.state = "playing"
 
@@ -182,6 +193,29 @@ class MusicTests(unittest.TestCase):
         again = Music(self.folder, self.state, device=FakeMci())
         self.assertEqual((again.shuffle, again.repeat_one), (True, True))
         self.assertTrue(m.now_playing()["repeat_one"])
+
+    def test_seek(self):
+        m = self.music()
+        clock = [100.0]
+        m._clock = lambda: clock[0]
+        m.play(0)
+        clock[0] += 6
+        m.seek(-10)                                   # меньше 10 с от начала — сначала
+        self.assertEqual(self.mci.log[-1], ("from", 0.0))
+        clock[0] += 30
+        m.seek(10)
+        self.assertEqual(self.mci.log[-1], ("from", 40.0))
+        self.assertAlmostEqual(m.now_playing()["elapsed"], 40.0)
+        m.seek(-10)
+        self.assertEqual(self.mci.log[-1], ("from", 30.0))
+        m.toggle_pause()
+        m.seek(10)                                    # на паузе — встаём на место, не играя
+        self.assertEqual((self.mci.log[-1], m.paused), (("seek", 40.0), True))
+        m.toggle_pause()                              # и продолжаем с него
+        self.assertEqual((self.mci.log[-1], m.playing), (("from", 40.0), True))
+        clock[0] += 135                               # 175 с из 180
+        m.seek(10)                                    # за концом — следующий трек
+        self.assertNotEqual(m.current, 0)
 
     def test_queue_limit(self):
         from shadowmoses.music import QUEUE_MAX

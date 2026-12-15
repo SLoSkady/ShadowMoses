@@ -25,6 +25,7 @@ log = logging.getLogger(__name__)
 
 EXTENSIONS = {".wav", ".mp3", ".wma", ".m4a"}
 QUEUE_MAX = 10
+SEEK_STEP = 10.0      # ←/→ в плеере — перемотка на столько секунд
 RESTART_WINDOW = 3.0  # L1 в первые секунды трека — предыдущий трек, позже — этот трек сначала
 HISTORY = 50
 RECENT = 20  # случайный трек не повторяет столько последних
@@ -91,6 +92,15 @@ class Mci:
     def restart(self) -> None:
         self(f"play {ALIAS} from 0")
 
+    def play_from(self, seconds: float) -> None:
+        self(f"set {ALIAS} time format milliseconds")
+        self(f"play {ALIAS} from {int(seconds * 1000)}")
+
+    def seek(self, seconds: float) -> None:
+        """Встать на место, не играя (для паузы)."""
+        self(f"set {ALIAS} time format milliseconds")
+        self(f"seek {ALIAS} to {int(seconds * 1000)}")
+
     def pause(self) -> None:
         self(f"pause {ALIAS}")
 
@@ -130,6 +140,7 @@ class Music:
         self.shuffle = True       # после очереди — случайные треки (выкл — по порядку)
         self.repeat_one = False   # повторять текущий трек
         self._history: list[int] = []  # что играло, по порядку — для «предыдущего»
+        self._resume_from: float | None = None  # перемотали на паузе — продолжить с этого места
         self.current: int | None = None
         self.playing = False   # дорожка открыта и не на паузе
         self.paused = False
@@ -225,8 +236,34 @@ class Music:
                 return
             self._mci.volume(self._volume() * MUSIC_LEVEL)
             self._mci.restart()
+            self._resume_from = None
             self.playing, self.paused, self._held = True, False, False
             self._started = self._clock()
+            self._generation += 1
+
+    def seek(self, delta: float) -> None:
+        """Перемотка на delta секунд. Назад ближе к началу, чем на шаг, — трек сначала;
+        вперёд за конец трека — следующий трек."""
+        with self._lock:
+            if self.current is None:
+                return
+            now = self._paused_at if self.paused else self._clock()
+            elapsed = max(0.0, now - self._started)
+            target = elapsed + delta
+            if target < 0 or (delta < 0 and elapsed < abs(delta)):
+                target = 0.0
+            if self._length and target >= self._length - 0.5:
+                if self.paused:
+                    target = max(0.0, self._length - 1.0)
+                else:
+                    self.next()
+                    return
+            if self.paused:
+                self._mci.seek(target)
+                self._resume_from = target
+            else:
+                self._mci.play_from(target)
+            self._started = now - target
             self._generation += 1
 
     def previous(self) -> None:
@@ -281,6 +318,7 @@ class Music:
             self._length = self._mci.length() if hasattr(self._mci, "length") else 0.0
             self._started = self._announce = self._clock()
             self._held = False
+            self._resume_from = None
             self._last = self.tracks[index].name
             self._recent.append(self._last)
             if remember:
@@ -306,7 +344,11 @@ class Music:
                 self.next()
             elif self.paused:
                 self._mci.volume(self._volume() * MUSIC_LEVEL)
-                self._mci.resume()
+                if self._resume_from is not None:  # на паузе перематывали: MCI после seek стоит — играем с места
+                    self._mci.play_from(self._resume_from)
+                    self._resume_from = None
+                else:
+                    self._mci.resume()
                 self.playing, self.paused = True, False
                 self._started += self._clock() - self._paused_at
             elif self.playing:

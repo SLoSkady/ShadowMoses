@@ -253,3 +253,22 @@ class CancelTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class SideRepeatTests(unittest.TestCase):
+    def test_held_left_right_repeats_after_delay_only_when_asked(self):
+        now = [0.0]
+        menu = picker.Menu(3, set(), clock=lambda: now[0], side_repeat=(2.0, 0.2))
+        self.assertEqual(menu.feed({"right"}), "right")
+        now[0] = 1.0
+        self.assertIsNone(menu.feed({"right"}))       # держим меньше 2 с — ничего
+        now[0] = 2.05
+        self.assertEqual(menu.feed({"right"}), "right")
+        now[0] = 2.15
+        self.assertIsNone(menu.feed({"right"}))
+        now[0] = 2.3
+        self.assertEqual(menu.feed({"right"}), "right")
+        plain = picker.Menu(3, set(), clock=lambda: now[0])
+        plain.feed({"left"})
+        now[0] = 10.0
+        self.assertIsNone(plain.feed({"left"}))       # в обычных меню ←/→ не повторяются

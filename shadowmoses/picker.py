@@ -82,12 +82,15 @@ class Menu:
 
     REPEAT_DELAY, REPEAT_EVERY = 0.40, 0.08  # зажатая ↑/↓ листает сама — по длинному списку треков
 
-    def __init__(self, count: int, initial_held: set[str], clock: Callable[[], float] = time.monotonic):
+    def __init__(self, count: int, initial_held: set[str], clock: Callable[[], float] = time.monotonic,
+                 side_repeat: tuple[float, float] | None = None):
         self.count = count
         self.selected = 0
         self._held = set(initial_held)  # то, что было зажато до открытия меню, не считается нажатием
         self._clock = clock
         self._repeat_at: float | None = None
+        self._side_repeat = side_repeat  # (через сколько, как часто) повторять зажатые ←/→; None — не повторять
+        self._side_at: float | None = None
 
     def feed(self, held: set[str]) -> str | None:
         """Новое состояние кнопок → 'ok' / 'back' / 'move' / 'left' / 'right' / 'triangle' / 'square' / 'r2' / None."""
@@ -101,6 +104,16 @@ class Menu:
             self._repeat_at = now + self.REPEAT_EVERY
         elif not arrows:
             self._repeat_at = None
+        sides = held & {"left", "right"}
+        if self._side_repeat is not None:
+            delay, every = self._side_repeat
+            if sides & pressed:
+                self._side_at = now + delay
+            elif sides and sides <= self._held and self._side_at is not None and now >= self._side_at:
+                pressed |= sides  # держат ←/→ — перемотка ускоряется
+                self._side_at = now + every
+            elif not sides:
+                self._side_at = None
         self._held = set(held)
         if "ok" in pressed:
             return "ok"
@@ -260,15 +273,18 @@ def read(splash, xinput, pages: list[dict], keyboard: Callable[[int], bool] = _k
     return None
 
 
-ALBUM_HINTS = [("закрыть", "circle"), ("пауза", "square"), ("открыть", "cross"), ("трек", "l1r1")]
+ALBUM_HINTS = [("закрыть", "circle"), ("пауза", "square"), ("открыть", "cross"), ("трек", "l1r1"),
+               ("± 10 с", "lr")]
 TRACK_HINTS = [("назад", "circle"), ("пауза", "square"), ("в очередь", "triangle"), ("играть", "cross"),
-               ("трек", "l1r1")]
+               ("трек", "l1r1"), ("± 10 с", "lr")]
 QUEUE_HINTS = [("назад", "circle"), ("пауза", "square"), ("убрать", "triangle"), ("играть", "cross"),
-               ("трек", "l1r1")]
+               ("трек", "l1r1"), ("± 10 с", "lr")]
 EMPTY_MUSIC = "Положите музыку в папку Music на диске"
 EMPTY_QUEUE = "Пусто: в альбоме △ добавляет трек"
 QUEUE_TITLE = "Моя очередь"
 CLOSE = "close"
+SEEK_STEP = 10.0           # ←/→ в плеере: перемотка на 10 с
+SEEK_REPEAT = (2.0, 0.2)   # зажатая ←/→: через 2 с — быстрая перемотка, 5 раз в секунду
 
 
 def player(splash, xinput, music, keyboard: Callable[[int], bool] = _keyboard,
@@ -352,7 +368,7 @@ def _player_menu(splash, xinput, music, title, labels, selected, hints, keyboard
     """Один экран плеера. Возвращает (действие, пункт) для ✕ и △; None — ○, CLOSE — R2, CANCELLED.
     Экран показывается заново, только если он сменился: после ✕ / △ подписи обновляются на месте."""
     items = labels()
-    menu = Menu(len(items), read_controls(xinput, keyboard))
+    menu = Menu(len(items), read_controls(xinput, keyboard), side_repeat=SEEK_REPEAT)
     menu.selected = min(selected, len(items) - 1)
     state = getattr(splash, "_state", None) or {}
     if state.get("title") != title or not state.get("player"):
@@ -375,6 +391,8 @@ def _player_menu(splash, xinput, music, title, labels, selected, hints, keyboard
             splash.select(menu.selected)
         elif action == "square":
             music.toggle_pause()
+        elif action in ("left", "right"):
+            music.seek(SEEK_STEP if action == "right" else -SEEK_STEP)  # без звука: при удержании их много
         elif action == "r1":
             _play(splash, "move")
             music.next()
