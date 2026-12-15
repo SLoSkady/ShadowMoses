@@ -21,11 +21,14 @@
 
 from __future__ import annotations
 
+import array
 import ctypes
+import io
 import logging
 import math
 import threading
 import time
+import wave
 from ctypes import wintypes as wt
 from pathlib import Path
 
@@ -62,7 +65,7 @@ WM_SPLASH_HIDE = winapi.WM_APP + 22
 WM_SPLASH_GONE = winapi.WM_APP + 23  # окно догасло — можно прятать
 TIMER_AUTOHIDE = 1
 SRCCOPY = 0x00CC0020
-SND_ASYNC, SND_NODEFAULT, SND_FILENAME = 0x1, 0x2, 0x20000
+SND_ASYNC, SND_NODEFAULT, SND_MEMORY = 0x1, 0x2, 0x4
 
 ANIM_FPS = 60          # кадров фона в секунду в файлах (так их делает скрипт оформления)
 BG_FPS = 30            # сколько из них показывать: ровные 30 смотрятся плавнее, чем неровные 60
@@ -134,6 +137,27 @@ def loading_panel(width: int, height: int) -> tuple[int, int, int, int]:
     return x, y, x + w, y + h
 
 
+def scaled_wav(data: bytes, volume: float) -> bytes:
+    """WAV тише в volume раз (16-битный PCM; другой формат и ошибки — как есть)."""
+    if volume >= 0.999:
+        return data
+    try:
+        with wave.open(io.BytesIO(data)) as w:
+            params = w.getparams()
+            frames = w.readframes(w.getnframes())
+    except (wave.Error, EOFError):
+        return data
+    if params.sampwidth != 2:
+        return data
+    samples = array.array("h", frames)
+    samples = array.array("h", (int(v * volume) for v in samples))
+    out = io.BytesIO()
+    with wave.open(out, "wb") as w:
+        w.setparams(params)
+        w.writeframes(samples.tobytes())
+    return out.getvalue()
+
+
 class Theme:
     """Файлы оформления из System/theme."""
 
@@ -197,7 +221,7 @@ gdi32.DeleteDC.restype = wt.BOOL
 gdi32.BitBlt.argtypes = [wt.HDC, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int, wt.HDC,
                          ctypes.c_int, ctypes.c_int, wt.DWORD]
 gdi32.BitBlt.restype = wt.BOOL
-winmm.PlaySoundW.argtypes = [wt.LPCWSTR, wt.HMODULE, wt.DWORD]
+winmm.PlaySoundW.argtypes = [ctypes.c_void_p, wt.HMODULE, wt.DWORD]  # звук из памяти (SND_MEMORY)
 winmm.PlaySoundW.restype = wt.BOOL
 if dwmapi is not None:
     dwmapi.DwmFlush.restype = ctypes.c_long
@@ -732,6 +756,8 @@ class Splash:
         self._wndproc = winapi.WNDPROC(self._window_proc)
         self.theme = Theme(theme_folder)
         self.muted = False  # звуки меню выключены в настройках
+        self.volume = 1.0   # громкость звуков меню — та же, что у игр (0…1)
+        self._sounds: dict = {}
         self._painter = Painter(self.theme)
         # фон — 30 кадров/с (каждый второй из 60): ровно и без рывков, а меню и переходы — 60 кадров/с
         self._decoder = FrameDecoder(self.theme.frames[::ANIM_FPS // BG_FPS], fps=BG_FPS)
@@ -818,9 +844,21 @@ class Splash:
     def play(self, name: str) -> None:
         if self.muted:
             return
-        path = self.theme.sound(name)
-        if path is not None:
-            winmm.PlaySoundW(str(path), None, SND_ASYNC | SND_NODEFAULT | SND_FILENAME)
+        sound = self._sound(name, self.volume)
+        if sound is not None:
+            winmm.PlaySoundW(ctypes.addressof(sound), None, SND_ASYNC | SND_NODEFAULT | SND_MEMORY)
+
+    def _sound(self, name: str, volume: float):
+        """Звук с нужной громкостью — уже в памяти. Буферы не освобождаем: звук играет асинхронно
+        из этой памяти, а вариантов всего несколько (4 звука × 5 громкостей)."""
+        key = (name, round(volume * 100))
+        if key not in self._sounds:
+            path = self.theme.sound(name)
+            if path is None:
+                return None
+            data = scaled_wav(path.read_bytes(), volume)
+            self._sounds[key] = ctypes.create_string_buffer(data, len(data))
+        return self._sounds[key]
 
     def destroy(self) -> None:
         self._stop = True

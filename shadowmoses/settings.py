@@ -45,7 +45,7 @@ class Settings:
 
 # (поле, подпись в меню, варианты, по кругу ли ←/→)
 ITEMS = [
-    ("volume", "Громкость игр", VOLUMES, False),  # у громкости ← тише и → громче упираются в край
+    ("volume", "Громкость", VOLUMES, False),  # у громкости ← тише и → громче упираются в край
     ("menu_sounds", "Звуки меню", MENU_SOUNDS, True),
     ("screen", "Экран", SCREENS, True),
     ("resolution", "Разрешение", RESOLUTIONS, True),

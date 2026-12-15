@@ -68,6 +68,12 @@ def setup_logging(folder: Path, debug: bool) -> Path:
     return log_file
 
 
+
+def apply_menu_sound(splash, settings) -> None:
+    """Звуки меню: вкл/выкл и громкость — та же, что у игр."""
+    splash.muted = not settings.menu_sounds
+    splash.volume = settings.volume / 100
+
 def main(argv: list[str] | None = None) -> int:
     args = parse_args(argv)
     winapi.set_quiet_error_mode()
@@ -122,7 +128,7 @@ def main(argv: list[str] | None = None) -> int:
         hide_menu=lambda: splash.hide_menu(),
         has_ps2_bios=emulators.for_game(PS2_SYSTEM).has_bios,
         settings=prefs,
-        on_settings_changed=lambda s: setattr(splash, "muted", not s.menu_sounds),
+        on_settings_changed=lambda s: apply_menu_sound(splash, s),
         store=store,
         home_ports=PadPorts(layout.pad_sockets, present=xinput.connected if xinput else (lambda: [0])).home,
     )
@@ -220,7 +226,7 @@ def main(argv: list[str] | None = None) -> int:
     # Окно «Автозапуск» Windows убираем только для дисков консоли.
     autoplay = AutoPlayBlocker(should_cancel=lambda path, label: library.knows(label))
     splash = Splash(layout.theme)
-    splash.muted = not prefs.settings.menu_sounds
+    apply_menu_sound(splash, prefs.settings)
 
     console.start()
     watcher.start()

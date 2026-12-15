@@ -30,7 +30,7 @@ class SettingsTests(unittest.TestCase):
         step(s, 2, 1)
         step(s, 1, 1)
         self.assertFalse(s.menu_sounds)
-        self.assertEqual(menu_items(s)[:2], ["Громкость игр:  ‹ 100% ›", "Звуки меню:  ‹ выкл ›"])
+        self.assertEqual(menu_items(s)[:2], ["Громкость:  ‹ 100% ›", "Звуки меню:  ‹ выкл ›"])
 
     def test_store_round_trip_and_bad_values(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -49,6 +49,23 @@ class SettingsTests(unittest.TestCase):
         self.assertIsNone(Settings().screen_height())
         self.assertEqual(Settings(resolution="native").screen_height(), 0)
         self.assertEqual(Settings(resolution="2160").screen_height(), 2160)
+
+
+class MenuSoundVolumeTests(unittest.TestCase):
+    def test_scaled_wav(self):
+        import array, io, wave
+        from shadowmoses.splash import scaled_wav
+        buf = io.BytesIO()
+        with wave.open(buf, "wb") as w:
+            w.setnchannels(1)
+            w.setsampwidth(2)
+            w.setframerate(22050)
+            w.writeframes(array.array("h", [1000, -1000, 32767]).tobytes())
+        data = buf.getvalue()
+        self.assertIs(scaled_wav(data, 1.0), data)
+        with wave.open(io.BytesIO(scaled_wav(data, 0.4))) as w:
+            self.assertEqual(list(array.array("h", w.readframes(3))), [400, -400, 13106])
+        self.assertEqual(scaled_wav(b"not a wav", 0.5), b"not a wav")
 
 
 class EmulatorSettingsTests(unittest.TestCase):
@@ -104,7 +121,7 @@ class SettingsMenuTests(unittest.TestCase):
                               settings=store, on_settings_changed=changed.append)
             console.handle(OpenHome("RESET"))
             self.assertEqual(asked[0][1], ["Бонус", "Настройки", "Закрыть меню"])
-            self.assertEqual(asked[2], ("после", ["Громкость игр:  ‹ 80% ›", "Звуки меню:  ‹ выкл ›",
+            self.assertEqual(asked[2], ("после", ["Громкость:  ‹ 80% ›", "Звуки меню:  ‹ выкл ›",
                                                   "Экран:  ‹ 4:3, как на PS2 ›",
                                                   "Разрешение:  ‹ авто, под монитор ›"]))
             self.assertEqual(len(changed), 2)
