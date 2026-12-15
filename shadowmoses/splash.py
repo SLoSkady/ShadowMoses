@@ -894,8 +894,10 @@ class Painter:
                 bw *= s
                 small = g.font(SEMILIGHT, 17 * s)
                 cx -= bw / 2 - icon
-                g.rounded(cx - bw / 2, y - 11 * s, bw, 22 * s, 6 * s, outline=HINT_COLOR, width=pen * 0.8)
-                g.text(label, small, HINT_COLOR, cx - bw / 2, y - 11 * s, bw, 22 * s, gdip.ALIGN_CENTER)
+                g.rounded(cx - bw / 2, y - 11 * s, bw, 22 * s, 6 * s, outline=HINT_COLOR, width=pen)
+                # GDI+ ставит по центру всю строку (с местом под хвосты букв), а у «R2» хвостов нет —
+                # без сдвига надпись сидит выше середины рамки
+                g.text(label, small, HINT_COLOR, cx - bw / 2, y - 11 * s + 1.6 * s, bw, 22 * s, gdip.ALIGN_CENTER)
                 cx -= bw / 2 - icon
             else:
                 g.line(HINT_COLOR, cx - icon, y - icon, cx + icon, y + icon, pen)
