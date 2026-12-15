@@ -123,7 +123,7 @@ class SettingsMenuTests(unittest.TestCase):
             self.assertEqual(asked[0][1], ["Бонус", "Настройки", "Закрыть меню"])
             self.assertEqual(asked[2], ("после", ["Громкость:  ‹ 80% ›", "Звуки меню:  ‹ выкл ›",
                                                   "Экран:  ‹ 4:3, как на PS2 ›",
-                                                  "Разрешение:  ‹ авто, под монитор ›"]))
+                                                  "Разрешение:  ‹ авто, под монитор ›", "Заставка при включении:  ‹ вкл ›"]))
             self.assertEqual(len(changed), 2)
             self.assertEqual(SettingsStore(store.path).settings, Settings(volume=80, menu_sounds=False))
 

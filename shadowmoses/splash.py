@@ -70,6 +70,7 @@ SND_ASYNC, SND_NODEFAULT, SND_MEMORY = 0x1, 0x2, 0x4
 ANIM_FPS = 60          # кадров фона в секунду в файлах (так их делает скрипт оформления)
 BG_FPS = 30            # сколько из них показывать: ровные 30 смотрятся плавнее, чем неровные 60
 RENDER_FPS = 60        # меню, рамка выбора, переходы
+INTRO_FPS = 30         # кадров заставки при включении в секунду
 FADE_IN = 0.30         # секунды: окно проявляется
 FADE_OUT = 0.25        # окно гаснет
 CROSSFADE = 0.50       # смена экрана (меню → подменю, меню → загрузка)
@@ -175,9 +176,11 @@ class Theme:
     def __init__(self, folder: Path | None):
         self.folder = folder
         self.frames: list[Path] = []
+        self.intro: list[Path] = []   # заставка при включении: intro/*.jpg (INTRO_FPS) + intro.wav
         self.logo = None
         if folder is not None and folder.is_dir():
             self.frames = sorted((folder / "bg").glob("*.jpg"))
+            self.intro = sorted((folder / "intro").glob("*.jpg"))
             logo = folder / "logo.png"
             if logo.is_file():
                 self.logo = logo
@@ -727,7 +730,9 @@ class Painter:
         screen.layer_key = self._layer_key(screen.state)
         with gdip.Graphics.on_image(screen.layer.gp) as g:
             g.clear(0)
-            if screen.is_menu:
+            if screen.state.get("intro"):
+                pass  # заставка рисуется целиком кадрами, своих слоёв у неё нет
+            elif screen.is_menu:
                 self._menu_layer(g, width, height, screen.state)
             elif screen.is_page:
                 self._page_layer(g, width, height, screen.state)
@@ -973,6 +978,9 @@ class Splash:
         self._wndproc = winapi.WNDPROC(self._window_proc)
         self.theme = Theme(theme_folder)
         self.muted = False  # звуки меню выключены в настройках
+        self._intro: FrameDecoder | None = None  # идёт заставка при включении
+        self._intro_end = 0.0
+        self._intro_hiding = False
         self.volume = 1.0   # громкость звуков меню — та же, что у игр (0…1)
         self._sounds: dict = {}
         self._painter = Painter(self.theme)
@@ -1014,6 +1022,38 @@ class Splash:
         return True
 
     # --- можно вызывать из любого потока -----------------------------------
+
+    def play_intro(self, wait: float = 2.0) -> bool:
+        """Заставка при включении консоли (кадры theme/intro, звук theme/intro.wav). Вызывать не из
+        главного потока: сначала ждёт, пока распакуются первые кадры. False — заставки нет."""
+        if not self.hwnd or not self.theme.intro:
+            return False
+        width, height = user32.GetSystemMetrics(SM_CXSCREEN), user32.GetSystemMetrics(SM_CYSCREEN)
+        decoder = FrameDecoder(self.theme.intro, fps=INTRO_FPS)
+        decoder.start()
+        decoder.activate(True, (width, height))
+        deadline = time.monotonic() + wait
+        while time.monotonic() < deadline and len(decoder._ready) < FrameDecoder.SLOTS - 2:
+            time.sleep(0.02)
+        log.info("Заставка при включении")
+        self._set_state({"title": "", "subtitle": "", "items": [], "selected": 0, "intro": True})
+        with self._lock:
+            decoder.started = time.monotonic() + FADE_IN * 0.5
+            self._intro = decoder
+            self._intro_end = decoder.started + len(self.theme.intro) / INTRO_FPS
+            self._intro_hiding = False
+        sound = self._sound("intro", self.volume)
+        if sound is not None and not self.muted:
+            winmm.PlaySoundW(ctypes.addressof(sound), None, SND_ASYNC | SND_NODEFAULT | SND_MEMORY)
+        user32.PostMessageW(self.hwnd, WM_SPLASH_SHOW, 1, 0)
+        return True
+
+    def _stop_intro(self) -> None:
+        with self._lock:
+            intro, self._intro = self._intro, None
+        if intro is not None:
+            intro.stop()
+            winmm.PlaySoundW(None, None, 0)  # звук заставки — тоже
 
     def show(self, title: str, subtitle: str = "Загрузка…") -> None:
         if self.hwnd:
@@ -1115,6 +1155,8 @@ class Splash:
             self.hwnd = None
 
     def _set_state(self, state: dict) -> None:
+        if not state.get("intro"):
+            self._stop_intro()  # меню или загрузка игры — заставка уступает место
         screen = Screen(state, since=0.0)
         size = self._size if self._size != (0, 0) else \
             (user32.GetSystemMetrics(SM_CXSCREEN), user32.GetSystemMetrics(SM_CYSCREEN))
@@ -1173,6 +1215,10 @@ class Splash:
                     self._screens = self._screens[-1:]
                 user32.ShowWindow(hwnd, SW_HIDE)
                 self._decoder.activate(False)
+                with self._lock:
+                    intro, self._intro = self._intro, None
+                if intro is not None:
+                    intro.stop()
                 return 0
             if msg == WM_ERASEBKGND:
                 return 1  # фон рисует поток отрисовки — без мигания
@@ -1249,6 +1295,22 @@ class Splash:
                     self._screens = [newest]
                 screens = list(self._screens)
                 fading_out_at, shown_at = self._fading_out_at, self._shown_at
+            with self._lock:
+                intro, intro_end, hiding = self._intro, self._intro_end, self._intro_hiding
+            if intro is not None:
+                # заставка: кадр целиком вместо фона и меню; в конце — последний (чёрный) кадр, пока окно гаснет
+                if now >= intro_end and not hiding:
+                    with self._lock:
+                        self._intro_hiding = True
+                    user32.PostMessageW(self.hwnd, WM_SPLASH_HIDE, 0, 0)
+                frame = intro.get(min(now, intro_end - 1 / INTRO_FPS))
+                if frame is None:
+                    return buffer
+                try:
+                    gdi32.BitBlt(mem, 0, 0, width, height, frame.dc, 0, 0, SRCCOPY)
+                finally:
+                    intro.release()
+                return self._present(buffer, mem, width, height, now, fading_out_at, shown_at)
             frame = self._decoder.get(now) if self.theme.frames else None
             if frame is None and self.theme.frames:
                 # кадров фона ещё нет (окно только открылось): ничего не рисуем и не проявляем окно,
@@ -1267,23 +1329,26 @@ class Splash:
                 if frame is not None:
                     self._decoder.release()
             self._painter.compose_fast(mem, width, height, screens, now, dt)
-            # прозрачность окна: плавно появиться / погаснуть
-            if fading_out_at is not None:
-                k = 1 - ease((now - fading_out_at) / FADE_OUT)
-                if k <= 0:
-                    user32.PostMessageW(self.hwnd, WM_SPLASH_GONE, 0, 0)
-            else:
-                k = ease((now - shown_at) / FADE_IN)
-            alpha = round(255 * max(0.0, k))
-            # Готовый кадр целиком и сразу — вместе с прозрачностью. Windows подменяет картинку окна
-            # за один раз, поэтому недорисованный кадр на экран не попадает (никакого мигания).
-            blend = BLENDFUNCTION(AC_SRC_OVER, 0, alpha, 0)
-            ok = user32.UpdateLayeredWindow(self.hwnd, None, ctypes.byref(POINT(0, 0)),
-                                            ctypes.byref(SIZE(width, height)), mem, ctypes.byref(POINT(0, 0)),
-                                            0, ctypes.byref(blend), ULW_ALPHA)
-            if not ok and self._alpha != -2:
-                self._alpha = -2
-                log.warning("UpdateLayeredWindow не сработал: ошибка %d", ctypes.get_last_error())
+            return self._present(buffer, mem, width, height, now, fading_out_at, shown_at)
         finally:
             user32.ReleaseDC(None, hdc)
+
+    def _present(self, buffer, mem, width, height, now, fading_out_at, shown_at):
+        # прозрачность окна: плавно появиться / погаснуть
+        if fading_out_at is not None:
+            k = 1 - ease((now - fading_out_at) / FADE_OUT)
+            if k <= 0:
+                user32.PostMessageW(self.hwnd, WM_SPLASH_GONE, 0, 0)
+        else:
+            k = ease((now - shown_at) / FADE_IN)
+        alpha = round(255 * max(0.0, k))
+        # Готовый кадр целиком и сразу — вместе с прозрачностью. Windows подменяет картинку окна
+        # за один раз, поэтому недорисованный кадр на экран не попадает (никакого мигания).
+        blend = BLENDFUNCTION(AC_SRC_OVER, 0, alpha, 0)
+        ok = user32.UpdateLayeredWindow(self.hwnd, None, ctypes.byref(POINT(0, 0)),
+                                        ctypes.byref(SIZE(width, height)), mem, ctypes.byref(POINT(0, 0)),
+                                        0, ctypes.byref(blend), ULW_ALPHA)
+        if not ok and self._alpha != -2:
+            self._alpha = -2
+            log.warning("UpdateLayeredWindow не сработал: ошибка %d", ctypes.get_last_error())
         return buffer

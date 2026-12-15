@@ -33,6 +33,7 @@ class Settings:
     menu_sounds: bool = True
     screen: str = "4:3"
     resolution: str = "auto"
+    intro: bool = True        # заставка при включении консоли
 
     def screen_height(self) -> int | None:
         """Под какую высоту поднимать разрешение: None — под монитор, 0 — родное разрешение консоли."""
@@ -49,6 +50,7 @@ ITEMS = [
     ("menu_sounds", "Звуки меню", MENU_SOUNDS, True),
     ("screen", "Экран", SCREENS, True),
     ("resolution", "Разрешение", RESOLUTIONS, True),
+    ("intro", "Заставка при включении", MENU_SOUNDS, True),
 ]
 
 

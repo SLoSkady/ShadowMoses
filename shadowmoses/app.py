@@ -157,7 +157,6 @@ def main(argv: list[str] | None = None) -> int:
         wait_release=lambda: picker.wait_release(xinput),
         on_game_closed=lambda: None if splash.showing_menu else music.on_menu_close(),
         snapshots=None if args.dry_run else SnapshotStore(layout.runtime / "snapshots.json"),
-        has_ps2_bios=emulators.for_game(PS2_SYSTEM).has_bios,
         settings=prefs,
         on_settings_changed=lambda s: (apply_menu_sound(splash, s), music.apply_volume()),
         store=store,
@@ -280,6 +279,9 @@ def main(argv: list[str] | None = None) -> int:
         autoplay.start()  # в этом же потоке крутится цикл сообщений значка в трее — так нужно для COM
         if splash.create():  # окно заставки тоже живёт в главном потоке
             emulators.use_splash(splash)
+            if prefs.settings.intro and not args.resume and not args.dry_run:
+                # консоль «включилась» (SSD подключили или компьютер загрузился) — заставка
+                threading.Thread(target=splash.play_intro, name="intro", daemon=True).start()
         tray.run()
     finally:
         log.info("Выход (код %d)", exit_code)
