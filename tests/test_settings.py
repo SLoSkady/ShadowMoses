@@ -172,7 +172,7 @@ class DescribeTests(unittest.TestCase):
     def test_home_and_settings_hints(self):
         console = Console(Library.from_dict({"games": []}, Path("C:/ssd")), None)
         texts = console.describe("", ["Играть: MGS2", "Бонус", "Настройки", "Закрыть меню", "Что-то своё"])
-        self.assertEqual(texts[0], "Запустить игру из привода")
+        self.assertEqual(texts[:2], ["Запустить игру", "Дополнительный контент"])
         self.assertIn("рабочий стол", texts[3])
         self.assertEqual(texts[4], "")                  # нет подсказки — пусто, строка не рисуется
         self.assertTrue(console.describe("Настройки", ["Громкость:  ‹ 80% ›"])[0])
