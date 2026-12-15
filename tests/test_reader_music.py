@@ -83,6 +83,35 @@ class ReadTests(unittest.TestCase):
         self.assertEqual(splash.pages, [("1 / 3", 1), ("2 / 3", 1), ("3 / 3", 1), ("2 / 3", -1)])
 
 
+class ResetWhileReadingTests(unittest.TestCase):
+    def test_reset_closes_book_and_stale_presses_are_dropped(self):
+        import threading, time as _time
+        splash = FakeSplash()
+        result = {}
+        done = threading.Event()
+
+        def reading():
+            result["r"] = picker.read(splash, None, [{"kind": "cover"}, {"kind": "text"}], keyboard=lambda vk: False,
+                                      sleep=lambda _: _time.sleep(0.01))
+            done.set()
+
+        threading.Thread(target=reading, daemon=True).start()
+        _time.sleep(0.1)
+        self.assertTrue(picker.cancel_active())            # RESET в книжке её закрывает
+        self.assertTrue(done.wait(2))
+        self.assertEqual(result["r"], picker.CANCELLED)
+        # нажатие, сделанное, пока меню было открыто, после его закрытия меню снова не открывает
+        asked = []
+        console = Console(Library.from_dict({"games": []}, Path("C:/ssd")), None,
+                          menu=lambda title, items, adjust=None: asked.append(title) or None)
+        stale = OpenHome("RESET")
+        console.handle(OpenHome("RESET"))                   # меню открылось и закрылось
+        console.handle(stale)                               # нажато раньше, чем меню закрылось
+        self.assertEqual(asked, [""])
+        console.handle(OpenHome("RESET"))                   # новое нажатие — снова меню
+        self.assertEqual(asked, ["", ""])
+
+
 class FakeMci:
     def __init__(self):
         self.log, self.state = [], "stopped"

@@ -257,25 +257,31 @@ def read(splash, xinput, pages: list[dict], keyboard: Callable[[int], bool] = _k
 
     show(1)
     deadline = clock() + timeout
-    while clock() < deadline:
-        if _cancel.is_set():
-            return CANCELLED
-        action = menu.feed(read_controls(xinput, keyboard))
-        if action is not None:
-            deadline = clock() + timeout
-        if action in ("right", "ok") and index < len(pages) - 1:
-            index += 1
-            _play(splash, "move")
-            show(1)
-        elif action == "left" and index > 0:
-            index -= 1
-            _play(splash, "move")
-            show(-1)
-        elif action == "back":
-            _play(splash, "back")
-            return None
-        sleep(0.04)
-    return None
+    _cancel.clear()
+    _active.set()  # книжка — тоже меню: RESET её закрывает (иначе нажатия копились бы в очереди)
+    try:
+        while clock() < deadline:
+            if _cancel.is_set():
+                return CANCELLED
+            action = menu.feed(read_controls(xinput, keyboard))
+            if action is not None:
+                deadline = clock() + timeout
+            if action in ("right", "ok") and index < len(pages) - 1:
+                index += 1
+                _play(splash, "move")
+                show(1)
+            elif action == "left" and index > 0:
+                index -= 1
+                _play(splash, "move")
+                show(-1)
+            elif action == "back":
+                _play(splash, "back")
+                return None
+            sleep(0.04)
+        return None
+    finally:
+        _active.clear()
+        _cancel.clear()
 
 
 ALBUM_HINTS = [("закрыть", "circle"), ("пауза", "square"), ("открыть", "cross"), ("трек", "l1r1"),

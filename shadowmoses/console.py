@@ -12,7 +12,7 @@ import logging
 import queue
 import threading
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable
 
@@ -68,9 +68,10 @@ class LaunchFromDrive:
 
 @dataclass(frozen=True)
 class OpenHome:
-    """Кнопка RESET: закрыть игру, если идёт, и открыть главное меню консоли."""
+    """Кнопка RESET (или SELECT + START): меню поверх игры или главное меню консоли."""
 
     source: str
+    at: float = field(default_factory=time.perf_counter)  # когда нажали (точные часы: обычные шагают по ~15 мс)
 
 
 # Игра-пустышка для пункта «Системное меню PS2»: PCSX2 без образа загружает BIOS
@@ -229,6 +230,7 @@ class Console:
         self._on_game_closed = on_game_closed  # игра закрылась сама или из меню значка в трее (не из меню консоли)
         self._snapshots = snapshots  # «Продолжить с места»: момент, сохранённый эмулятором при закрытии
         self._on_game_started = on_game_started  # игра запустилась: например, выставить ей громкость
+        self._menu_closed_at = float("-inf")  # когда закрылось меню, открытое кнопкой RESET
         self._store = store
         self._home_ports = home_ports  # какой геймпад в каком порту — по гнёздам на корпусе (padports.py)
         self._queue: queue.Queue = queue.Queue()
@@ -408,6 +410,16 @@ class Console:
         return found[1].title if found else None
 
     def _on_open_home(self, event: OpenHome) -> None:
+        if event.at < self._menu_closed_at:
+            # нажали, пока меню было на экране (оно этим нажатием и закрылось) — второй раз не открываем
+            log.info("Повторное нажатие (%s) пропущено: меню уже закрыто", event.source)
+            return
+        try:
+            self._open_home(event)
+        finally:
+            self._menu_closed_at = time.perf_counter()
+
+    def _open_home(self, event: OpenHome) -> None:
         session = self._session
         if session is not None and getattr(session.emulator, "supports_pause", False) and self._alive(session):
             self._game_menu(session, event.source)
