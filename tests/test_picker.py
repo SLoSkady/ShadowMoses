@@ -272,3 +272,63 @@ class SideRepeatTests(unittest.TestCase):
         plain.feed({"left"})
         now[0] = 10.0
         self.assertIsNone(plain.feed({"left"}))       # в обычных меню ←/→ не повторяются
+
+
+class LiveRefreshTests(unittest.TestCase):
+    def test_inserted_disc_appears_in_open_menu(self):
+        import threading
+
+        class Splash:
+            hwnd = 1
+
+            def __init__(self):
+                self.updates, self.selected = [], []
+
+            def show_menu(self, *a):
+                pass
+
+            def update_items(self, items, note=None, descriptions=None):
+                self.updates.append((items, descriptions))
+
+            def select(self, i):
+                self.selected.append(i)
+
+            def hide(self):
+                pass
+
+        splash = Splash()
+        state = {"keys": set(), "step": 0}
+
+        def sleep(_):
+            state["step"] += 1
+            if state["step"] == 5:
+                picker.refresh_active(lambda: (["Играть: MGS2", "Бонус", "Закрыть меню"],
+                                               ["Запустить игру", "", ""]))
+            state["keys"] = {picker.VK_RETURN} if state["step"] == 10 else set()
+
+        result = picker.choose(splash, None, "", ["Бонус", "Закрыть меню"], keyboard=lambda vk: vk in state["keys"],
+                               sleep=sleep, sound=None)
+        self.assertEqual(result, 0)                                    # выбран новый пункт «Играть»
+        self.assertEqual(splash.updates, [(["Играть: MGS2", "Бонус", "Закрыть меню"], ["Запустить игру", "", ""])])
+        self.assertEqual(splash.selected[-1], 0)
+        self.assertFalse(picker.refresh_active(lambda: ([], [])))      # меню закрыто — обновлять нечего
+
+
+class HomeOpenTests(unittest.TestCase):
+    def test_choice_maps_to_items_after_live_refresh(self):
+        emus = FakeEmulators()
+        drives = []
+        seen = []
+
+        def menu(title, items, adjust=None):
+            seen.append(console.home_open)
+            if not drives:
+                drives.append(("E:", "MGS3"))  # пока меню открыто, вставили диск — меню обновилось на месте
+                return 0                         # человек выбрал верхний пункт — это уже «Играть: MGS3»
+            return None
+
+        console = Console(library_with_bonus(), emus, menu=menu, discs_in_drives=lambda: drives)
+        console.handle(OpenHome("RESET"))
+        self.assertEqual(seen, [True])
+        self.assertEqual(emus.emu.launched, ["mgs3"])
+        self.assertFalse(console.home_open)

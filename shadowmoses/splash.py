@@ -1190,12 +1190,14 @@ class Splash:
     def select(self, selected: int) -> None:
         self._update(selected=selected)
 
-    def update_items(self, items: list[str], note: str | None = None) -> None:
-        """Сменить подписи пунктов (и строку внизу) на месте — без перехода между экранами."""
-        if note is None:
-            self._update(items=list(items))
-        else:
-            self._update(items=list(items), note=note)
+    def update_items(self, items: list[str], note: str | None = None, descriptions: list[str] | None = None) -> None:
+        """Сменить подписи пунктов (и строку внизу, подсказки) на месте — без перехода между экранами."""
+        changes = {"items": list(items)}
+        if note is not None:
+            changes["note"] = note
+        if descriptions is not None:
+            changes["descriptions"] = list(descriptions)
+        self._update(**changes)
 
     def _update(self, **changes) -> None:
         if self.hwnd and self._state["items"]:

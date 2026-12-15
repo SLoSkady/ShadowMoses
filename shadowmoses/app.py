@@ -198,9 +198,23 @@ def main(argv: list[str] | None = None) -> int:
     record = store.load() if store else None
     if record is not None:
         console.adopt(record, winapi.AttachedProcess.open)  # игра осталась от прошлой копии программы
+    def home_source():
+        texts = [text for _code, text in console.home_items()]
+        return texts, console.describe("", texts)
+
     def on_insert(drive) -> None:
-        picker.cancel_active()  # вставили диск, пока открыто меню, — закрываем меню, играем диск
+        # Открыто главное меню и игры нет: диск не запускается сам, а в меню появляется «Играть: …» —
+        # без закрытия меню и мелькания рабочего стола. В остальных случаях — сразу играем диск.
+        if console.home_open and console.session is None and picker.refresh_active(home_source):
+            log.info("Диск %s вставлен при открытом меню — показываю «Играть»", drive.label)
+            return
+        picker.cancel_active()
         console.post(DiscInserted(drive.drive, drive.label))
+
+    def on_remove(drive) -> None:
+        if console.home_open:
+            picker.refresh_active(home_source)  # пункт «Играть» исчезает
+        console.post(DiscRemoved(drive.drive, drive.label))
 
     def on_reset(source: str = "кнопка RESET") -> None:
         # RESET при открытом меню закрывает меню (из меню поверх игры — обратно в игру);
@@ -210,7 +224,7 @@ def main(argv: list[str] | None = None) -> int:
 
     watcher = DriveWatcher(
         on_insert=on_insert,
-        on_remove=lambda d: console.post(DiscRemoved(d.drive, d.label)),
+        on_remove=on_remove,
     )
     combo = ComboWatcher(
         xinput.buttons if xinput else None,

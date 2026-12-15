@@ -152,6 +152,18 @@ CANCELLED = -1  # меню закрыли снаружи: кнопкой RESET �
 
 _cancel = threading.Event()
 _active = threading.Event()
+_refresh = threading.Event()
+_refresh_source: list = [None]  # что показать вместо пунктов открытого меню: () -> (пункты, подсказки)
+
+
+def refresh_active(source) -> bool:
+    """Пункты открытого меню изменились (вставили или вынули диск): перерисовать его на месте.
+    source() -> (пункты, подсказки). False — меню не открыто."""
+    if not _active.is_set():
+        return False
+    _refresh_source[0] = source
+    _refresh.set()
+    return True
 
 
 def cancel_active() -> bool:
@@ -194,6 +206,7 @@ def choose(splash, xinput, title: str, items: list[str], timeout: float = 120.0,
         return 0
     menu = Menu(len(items), read_controls(xinput, keyboard))
     _cancel.clear()
+    _refresh.clear()
     _active.set()
     hints = list(ADJUST_HINTS if adjust else MENU_HINTS) + ([MUSIC_HINT] if music else [])
     hint = ADJUST_HINT if adjust else HINT
@@ -207,6 +220,22 @@ def choose(splash, xinput, title: str, items: list[str], timeout: float = 120.0,
             if _cancel.is_set():
                 log.info("Меню закрыто снаружи")
                 return CANCELLED
+            if _refresh.is_set():
+                _refresh.clear()
+                source = _refresh_source[0]
+                fresh, descriptions_new = source() if source else (items, descriptions)
+                if fresh and fresh != items:
+                    added = [i for i, text in enumerate(fresh) if text not in items]
+                    current = items[menu.selected] if menu.selected < len(items) else None
+                    # новый пункт (вставили диск) — рамка едет к нему; иначе остаётся на том же пункте
+                    menu.selected = added[0] if added else (fresh.index(current) if current in fresh else 0)
+                    items, descriptions = fresh, descriptions_new
+                    menu.count = len(items)
+                    log.info("Меню обновилось: %s", ", ".join(items))
+                    splash.update_items(items, descriptions=descriptions)
+                    splash.select(menu.selected)
+                    if added:
+                        _play(splash, "move")
             action = menu.feed(read_controls(xinput, keyboard))
             if action is not None:
                 deadline = clock() + timeout
@@ -239,6 +268,7 @@ def choose(splash, xinput, title: str, items: list[str], timeout: float = 120.0,
     finally:
         _active.clear()
         _cancel.clear()
+        _refresh.clear()
         if hide:
             splash.hide()
 

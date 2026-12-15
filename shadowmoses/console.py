@@ -234,6 +234,7 @@ class Console:
         self._snapshots = snapshots  # «Продолжить с места»: момент, сохранённый эмулятором при закрытии
         self._on_game_started = on_game_started  # игра запустилась: например, выставить ей громкость
         self._menu_closed_at = float("-inf")  # когда закрылось меню, открытое кнопкой RESET
+        self.home_open = False  # сейчас на экране главный список меню (не подменю и не игра)
         self._store = store
         self._home_ports = home_ports  # какой геймпад в каком порту — по гнёздам на корпусе (padports.py)
         self._queue: queue.Queue = queue.Queue()
@@ -442,9 +443,16 @@ class Console:
     def _home_loop(self) -> None:
         while True:
             items = self.home_items()
-            choice = self._menu("", [text for _code, text in items])
+            self.home_open = True  # пока открыт главный список, вставленный диск обновляет его на месте
+            try:
+                choice = self._menu("", [text for _code, text in items])
+            finally:
+                self.home_open = False
             if choice is None or choice < 0:
                 return
+            items = self.home_items()  # список мог обновиться, пока меню было открыто (вставили диск)
+            if choice >= len(items):
+                continue
             code = items[choice][0]
             if code == HOME_PLAY:
                 self._on_launch_from_drive()
