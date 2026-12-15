@@ -68,6 +68,13 @@ class XInput:
             return 0
         return state.Gamepad.sThumbLX
 
+    def right_trigger(self, index: int) -> int:
+        """Насколько нажат R2 (0…255), 0 — если геймпада нет."""
+        state = XINPUT_STATE()
+        if self._get_state(index, ctypes.byref(state)) != 0:
+            return 0
+        return state.Gamepad.bRightTrigger
+
     def buttons(self, index: int) -> int | None:
         """Нажатые кнопки геймпада или None, если геймпада с таким номером нет."""
         state = XINPUT_STATE()

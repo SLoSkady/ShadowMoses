@@ -167,6 +167,7 @@ class Console:
         hide_menu: Callable[[], None] = lambda: None,
         settings: SettingsStore | None = None,
         on_settings_changed: Callable[[Settings], None] = lambda s: None,
+        read: Callable[[Game], int | None] = lambda game: None,
     ):
         self._library = library
         self._emulators = emulators
@@ -180,6 +181,7 @@ class Console:
         self._hide_menu = hide_menu  # убрать меню, если его не сменила заставка загрузки
         self._settings = settings  # раздел «Настройки» меню RESET (None — раздела нет)
         self._on_settings_changed = on_settings_changed
+        self._read = read  # книжка из «Бонуса» (бэкстейдж): None — назад, CANCELLED — меню закрыли
         self._store = store
         self._home_ports = home_ports  # какой геймпад в каком порту — по гнёздам на корпусе (padports.py)
         self._queue: queue.Queue = queue.Queue()
@@ -379,6 +381,11 @@ class Console:
                 return pick is not None and pick < 0
             if pick < 0:
                 return True
+            if bonus[pick].platform == "doc":
+                result = self._read(bonus[pick])
+                if result is not None and result < 0:
+                    return True
+                continue  # дочитал или «назад» — снова список бонуса
             disc = self._pick_disc(bonus[pick])
             if disc is None:
                 continue  # «назад» из выбора диска — снова список бонуса

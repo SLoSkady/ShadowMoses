@@ -10,7 +10,7 @@ import threading
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
 
-from . import APP_NAME, __version__, picker, winapi
+from . import APP_NAME, __version__, picker, reader, winapi
 from .autoplay import AutoPlayBlocker
 from .console import (PS2_SYSTEM, Console, DiscInserted, DiscRemoved, ExitRequested, LaunchFromDrive, OpenHome, SessionStore,
                       SwapPorts)
@@ -20,6 +20,8 @@ from .gamepad import SWAP_COMBO, ComboWatcher, XInput
 from .library import Library, LibraryError
 from .padports import PadPorts
 from .paths import Layout, RootMonitor, RootNotFound, find_root
+from .music import Music
+from .reader import ReaderError
 from .settings import SettingsStore
 from .splash import Splash
 from .tray import TrayWindow
@@ -107,6 +109,31 @@ def main(argv: list[str] | None = None) -> int:
     prefs = SettingsStore(None if args.dry_run else layout.system / "settings.json")
     emulators.use_settings(lambda: prefs.settings)
     emulators.prepare_all()
+    # плеер в меню (R2): играет, только пока меню открыто
+    music = Music(layout.music, None if args.dry_run else layout.system / "music.json",
+                  volume=lambda: prefs.settings.volume / 100)
+
+    def open_menu(title, items, adjust=None):
+        if not splash.hwnd:
+            return None
+        first = not splash.showing_menu  # звук открытия и музыка — только у первого экрана меню
+        if first:
+            music.on_menu_open()
+        return picker.choose(splash, xinput, title, items, hide=False, adjust=adjust,
+                             sound="open" if first else None,
+                             music=lambda: picker.player(splash, xinput, music), busy=lambda: music.playing)
+
+    def close_menu() -> None:
+        splash.hide_menu()
+        music.on_menu_close()
+
+    def read_document(game) -> int | None:
+        try:
+            pages = splash.paginate(reader.load(game.document))
+        except ReaderError as e:
+            log.error("%s", e)
+            return None
+        return picker.read(splash, xinput, pages)
 
     watcher: DriveWatcher | None = None
     # какая игра запущена — чтобы после перезапуска программы снова взять её под контроль
@@ -122,13 +149,12 @@ def main(argv: list[str] | None = None) -> int:
         # главное меню по RESET: окно не прячется между экранами меню и заставкой загрузки
         # (без окна меню не бывает: в отличие от сборника, тут нечего выбирать «по умолчанию»)
         # звук открытия — только у первого экрана меню, переходы внутри меню без него
-        menu=lambda title, items, adjust=None: picker.choose(
-            splash, xinput, title, items, hide=False, adjust=adjust,
-            sound=None if splash.showing_menu else "open") if splash.hwnd else None,
-        hide_menu=lambda: splash.hide_menu(),
+        menu=open_menu,
+        hide_menu=close_menu,
+        read=read_document,
         has_ps2_bios=emulators.for_game(PS2_SYSTEM).has_bios,
         settings=prefs,
-        on_settings_changed=lambda s: apply_menu_sound(splash, s),
+        on_settings_changed=lambda s: (apply_menu_sound(splash, s), music.apply_volume()),
         store=store,
         home_ports=PadPorts(layout.pad_sockets, present=xinput.connected if xinput else (lambda: [0])).home,
     )
@@ -252,6 +278,7 @@ def main(argv: list[str] | None = None) -> int:
     finally:
         log.info("Выход (код %d)", exit_code)
         autoplay.stop()
+        music.close()
         splash.destroy()
         monitor.stop()
         swap_combo.stop()

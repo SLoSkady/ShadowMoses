@@ -7,7 +7,7 @@ import re
 from dataclasses import dataclass
 from pathlib import Path
 
-PLATFORMS = ("ps1", "ps2", "pc")
+PLATFORMS = ("ps1", "ps2", "pc", "doc")  # doc — книжка в меню (reader.py), только для «Бонуса»
 
 
 class LibraryError(Exception):
@@ -34,6 +34,7 @@ class Game:
     platform: str
     discs: tuple[Disc, ...]
     command: str | None = None  # только для ПК-игр: ярлык, exe или ссылка steam://
+    document: Path | None = None  # только для doc: JSON-файл книжки
 
     @property
     def multi_disc(self) -> bool:
@@ -76,7 +77,8 @@ class Library:
         return self.lookup(label) is not None or self.collection(label) is not None
 
     def missing_files(self) -> list[Path]:
-        return [d.image for g in self.games for d in g.discs if d.image is not None and not d.image.is_file()]
+        images = [d.image for g in self.games for d in g.discs if d.image is not None and not d.image.is_file()]
+        return images + [g.document for g in self.games if g.document is not None and not g.document.is_file()]
 
     @classmethod
     def load(cls, path: Path, root: Path) -> "Library":
@@ -113,8 +115,15 @@ class Library:
             command = raw.get("command")
             if platform == "pc" and not command:
                 raise LibraryError(f'{where}: для ПК-игры нужно поле "command" (ярлык, exe или steam://...)')
+            document = None
+            if platform == "doc":
+                if not raw.get("document"):
+                    raise LibraryError(f'{where}: для книжки нужно поле "document" (путь к JSON-файлу)')
+                document = Path(raw["document"])
+                if not document.is_absolute():
+                    document = root / document
             raw_discs = raw.get("discs")
-            if raw_discs is None and ("image" in raw or platform == "pc"):
+            if raw_discs is None and ("image" in raw or platform in ("pc", "doc")):
                 # игра без диска (для раздела «Бонус»): образ, если есть, указан прямо у игры
                 raw_discs = [{"label": "", "image": raw.get("image")}]
             elif not isinstance(raw_discs, list) or not raw_discs:
@@ -127,7 +136,7 @@ class Library:
                 if label:
                     labels[label] = game_id
                 image = raw_disc.get("image")
-                if platform != "pc" and not image:
+                if platform in ("ps1", "ps2") and not image:
                     raise LibraryError(f'{where}, диск {number}: нет поля "image" (путь к образу)')
                 image_path = None
                 if image:
@@ -136,7 +145,8 @@ class Library:
                         image_path = root / image_path
                 discs.append(Disc(label=label, number=number, image=image_path,
                                   title=str(raw_disc.get("title") or "")))
-            games.append(Game(id=game_id, title=title, platform=platform, discs=tuple(discs), command=command))
+            games.append(Game(id=game_id, title=title, platform=platform, discs=tuple(discs), command=command,
+                              document=document))
         by_id = {g.id: g for g in games}
         collections: list[Collection] = []
         raw_collections = data.get("collections", [])

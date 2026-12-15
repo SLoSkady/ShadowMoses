@@ -32,7 +32,7 @@ import wave
 from ctypes import wintypes as wt
 from pathlib import Path
 
-from . import APP_NAME, gdip, winapi
+from . import APP_NAME, gdip, reader, winapi
 from .gdip import argb
 from .tray import WNDCLASSW
 
@@ -91,6 +91,10 @@ LIGHT = ("Bahnschrift Light SemiCondensed", "Bahnschrift", "Segoe UI Light", "Se
 SEMILIGHT = ("Bahnschrift SemiLight SemiCondensed", "Bahnschrift", "Segoe UI Semilight", "Segoe UI")
 
 INSERT_DISC = "Вставьте диск, чтобы начать игру"
+MENU_HINTS = [("назад", "circle"), ("выбрать", "cross")]
+PAGE_HINTS = [("назад", "circle"), ("листать", "lr")]
+PAGE_TEXT = 21                                  # размер текста книжки (в единицах 1280 × 720)
+PAGE_TEXT_COLOR = argb(235, 232, 240, 255)
 VISIBLE_ROWS = 5
 
 # Макет рисуется в «единицах» экрана 1280 × 720 и масштабируется под настоящий экран.
@@ -483,6 +487,10 @@ class Screen:
     def is_menu(self) -> bool:
         return bool(self.state.get("items"))
 
+    @property
+    def is_page(self) -> bool:
+        return bool(self.state.get("page"))
+
     def close(self) -> None:
         if self.layer is not None:
             self.layer.close()
@@ -551,6 +559,7 @@ class Painter:
     def plan(screens: list[Screen], now: float, s: float) -> list[tuple[Screen, float, int]]:
         """Как рисовать экраны сейчас: (экран, прозрачность, сдвиг). Новый проявляется, старые гаснут."""
         newest = screens[-1]
+        way = newest.state.get("dir", 1)  # 1 — новый экран выезжает справа, -1 — слева (листаем назад)
         p = min(1.0, max(0.0, (now - newest.since) / CROSSFADE))
         # по очереди, а не одновременно: старый текст успевает погаснуть, прежде чем проступит новый,
         # иначе два списка на миг накладываются друг на друга
@@ -559,9 +568,9 @@ class Painter:
         out = []
         for screen in screens:
             if screen is newest:
-                alpha, dx = come, round(SLIDE * s * (1 - come))
+                alpha, dx = come, round(way * SLIDE * s * (1 - come))
             else:
-                alpha, dx = 1 - gone, round(-SLIDE * s * 0.5 * gone)
+                alpha, dx = 1 - gone, round(-way * SLIDE * s * 0.5 * gone)
             if alpha > 0.001:
                 out.append((screen, alpha, dx))
         return out
@@ -607,6 +616,8 @@ class Painter:
             g.clear(0)
             if screen.is_menu:
                 self._menu_layer(g, width, height, screen.state)
+            elif screen.is_page:
+                self._page_layer(g, width, height, screen.state)
             else:
                 self._loading_layer(g, width, height, screen.state)
 
@@ -614,10 +625,12 @@ class Painter:
     def _layer_key(state: dict):
         # неподвижный слой меню зависит от прокрутки, но не от выбранного пункта
         items = tuple(state.get("items") or ())
-        return state.get("title"), state.get("subtitle"), items, scroll_first(len(items), state.get("selected", 0))
+        page = id(state.get("page")) if state.get("page") else None
+        return (state.get("title"), state.get("subtitle"), items, scroll_first(len(items), state.get("selected", 0)),
+                tuple(map(tuple, state.get("hints") or ())), page, state.get("pos"), state.get("note"))
 
     def _chrome_layer(self, g, width, height) -> None:
-        """Общее для всех меню и неподвижное при переходах: затемнение слева, логотип, подсказка кнопок."""
+        """Общее для всех меню и неподвижное при переходах: затемнение слева и логотип."""
         s = scale(width, height)
         # затемнение слева, чтобы пункты читались поверх кубиков
         g.gradient_rect(0, 0, round(width * 0.64), height, argb(150, 2, 6, 18), argb(0, 2, 6, 18))
@@ -628,7 +641,6 @@ class Painter:
             g.image(logo, round(80 * s), round(60 * s), round(lw * h / lh), h)
         else:
             g.text(APP_NAME, g.font(SEMILIGHT, 36 * s), TEXT, 80 * s, 50 * s, 600 * s, 50 * s)
-        self._buttons(g, width, height, s, g.font(LIGHT, 26 * s))
 
     def chrome(self, width: int, height: int) -> DibImage:
         with self._chrome_lock:
@@ -644,7 +656,7 @@ class Painter:
     @staticmethod
     def chrome_alpha(plan) -> float:
         """Общий слой виден настолько, насколько на экране меню (при переходе в «Загрузку» — гаснет)."""
-        return min(1.0, sum(alpha for screen, alpha, _dx in plan if screen.is_menu))
+        return min(1.0, sum(alpha for screen, alpha, _dx in plan if screen.is_menu or screen.is_page))
 
     def _menu_layer(self, g, width, height, state) -> None:
         s = scale(width, height)
@@ -667,24 +679,114 @@ class Painter:
                 y = rows[-1][1][3] + 18 * s
                 g.line(HINT_COLOR, cx - 12 * s, y - 6 * s, cx, y + 6 * s, arrow)
                 g.line(HINT_COLOR, cx, y + 6 * s, cx + 12 * s, y - 6 * s, arrow)
-        if not title:
+        if state.get("note"):
+            g.text(state["note"], g.font(LIGHT, 26 * s), HINT_COLOR, 80 * s, height - 90 * s, width * 0.6, 50 * s)
+        elif not title:
             g.text(INSERT_DISC, g.font(LIGHT, 26 * s), HINT_COLOR, 80 * s, height - 90 * s, width * 0.6, 50 * s)
+        self._buttons(g, width, height, s, state.get("hints") or MENU_HINTS)
 
-    def _buttons(self, g, width, height, s, font) -> None:
-        """Подсказка «✕ выбрать  ○ назад» справа внизу; значки рисуем сами — не во всех шрифтах они есть."""
+    def _buttons(self, g, width, height, s, hints) -> None:
+        """Подсказки кнопок справа внизу: [(слово, значок)], справа налево. Значки рисуем сами —
+        не во всех шрифтах они есть: cross ✕, circle ○, triangle △, square □, lr ‹ ›, r2 «R2»."""
+        font = g.font(LIGHT, 26 * s)
         y = height - 65 * s
         x = width - 80 * s
         icon = 9 * s
-        for word, kind in (("назад", "circle"), ("выбрать", "cross")):
+        pen = max(1.5, 2 * s)
+        for word, kind in hints:
             w = g.measure(word, font)
             g.text(word, font, HINT_COLOR, x - w, y - 25 * s, w + 4 * s, 50 * s)
             cx = x - w - 10 * s - icon
             if kind == "circle":
-                g.ellipse(HINT_COLOR, cx, y, icon, width=max(1.5, 2 * s))
+                g.ellipse(HINT_COLOR, cx, y, icon, width=pen)
+            elif kind == "triangle":
+                top, base = y - icon, y + icon * 0.75
+                g.line(HINT_COLOR, cx, top, cx - icon, base, pen)
+                g.line(HINT_COLOR, cx - icon, base, cx + icon, base, pen)
+                g.line(HINT_COLOR, cx + icon, base, cx, top, pen)
+            elif kind == "square":
+                g.rounded(cx - icon * 0.85, y - icon * 0.85, icon * 1.7, icon * 1.7, 1.5 * s, outline=HINT_COLOR,
+                          width=pen)
+            elif kind == "lr":
+                cx -= icon
+                for sx in (-1, 1):
+                    tip = cx + sx * icon * 1.4
+                    g.line(HINT_COLOR, tip - sx * icon * 0.7, y - icon * 0.8, tip, y, pen)
+                    g.line(HINT_COLOR, tip, y, tip - sx * icon * 0.7, y + icon * 0.8, pen)
+                cx -= icon * 0.2
+            elif kind == "r2":
+                small = g.font(SEMILIGHT, 17 * s)
+                bw = 34 * s
+                cx -= bw / 2 - icon
+                g.rounded(cx - bw / 2, y - 11 * s, bw, 22 * s, 6 * s, outline=HINT_COLOR, width=pen * 0.8)
+                g.text("R2", small, HINT_COLOR, cx - bw / 2, y - 11 * s, bw, 22 * s, gdip.ALIGN_CENTER)
+                cx -= bw / 2 - icon
             else:
-                g.line(HINT_COLOR, cx - icon, y - icon, cx + icon, y + icon, max(1.5, 2 * s))
-                g.line(HINT_COLOR, cx - icon, y + icon, cx + icon, y - icon, max(1.5, 2 * s))
+                g.line(HINT_COLOR, cx - icon, y - icon, cx + icon, y + icon, pen)
+                g.line(HINT_COLOR, cx - icon, y + icon, cx + icon, y - icon, pen)
             x = cx - icon - 36 * s
+
+    def _page_layer(self, g, width, height, state) -> None:
+        """Страница книжки (reader.py): глава слева, картинки справа, номер страницы внизу."""
+        s = scale(width, height)
+        page = state["page"]
+        g.fill_rect(argb(70, 0, 0, 0), 0, 0, width, height)
+        kind = page.get("kind")
+        if kind == "cover":
+            g.text(page.get("title", ""), g.font(SEMILIGHT, 72 * s), TEXT, 80 * s, 250 * s, width - 160 * s, 90 * s)
+            g.text(page.get("subtitle", ""), g.font(LIGHT, 32 * s), HINT_COLOR, 84 * s, 345 * s, width - 160 * s,
+                   50 * s)
+        elif kind == "numbers":
+            g.text(page.get("title", ""), g.font(LIGHT, 40 * s), TEXT, reader.TEXT_X * s, reader.HEAD_Y * s,
+                   width, reader.HEAD_H * s)
+            items = page.get("items", [])
+            cols = 3
+            for i, (value, label) in enumerate(items):
+                cx = (reader.TEXT_X + (i % cols) * 360) * s
+                cy = (230 + (i // cols) * 170) * s
+                g.text(value, g.font(SEMILIGHT, 76 * s), TEXT, cx, cy, 340 * s, 90 * s)
+                g.paragraph(label, g.font(LIGHT, 24 * s), HINT_COLOR, cx + 4 * s, cy + 92 * s, 300 * s, 70 * s)
+        else:
+            head_color = HINT_COLOR if page.get("cont") else TEXT
+            g.text(page.get("heading", ""), self._fit(g, page.get("heading", ""), LIGHT, 40 * s, reader.TEXT_W * s),
+                   head_color, reader.TEXT_X * s, reader.HEAD_Y * s, reader.TEXT_W * s, reader.HEAD_H * s)
+            font = g.font(LIGHT, PAGE_TEXT * s)
+            y = reader.TEXT_TOP * s
+            for text in page.get("paras", []):
+                h = g.paragraph_height(text, font, reader.TEXT_W * s)
+                g.paragraph(text, font, PAGE_TEXT_COLOR, reader.TEXT_X * s, y, reader.TEXT_W * s, h + 4 * s)
+                y += h + reader.PARA_GAP * s
+            self._page_images(g, s, page.get("images", []))
+        if state.get("pos"):
+            g.text(state["pos"], g.font(LIGHT, 26 * s), HINT_COLOR, 80 * s, height - 90 * s, 300 * s, 50 * s)
+        self._buttons(g, width, height, s, state.get("hints") or PAGE_HINTS)
+
+    def _page_images(self, g, s, images) -> None:
+        if not images:
+            return
+        caption_h, gap = 30 * s, 16 * s
+        top, bottom = reader.IMG_TOP * s, reader.IMG_BOTTOM * s
+        n = len(images)
+        box_h = (bottom - top - n * caption_h - (n - 1) * gap) / n
+        box_w = reader.IMG_W * s
+        y = top
+        for path, caption in images:
+            image = gdip.Image.load(path)
+            if image is not None:
+                try:
+                    iw, ih = image.size()
+                    k = min(box_w / iw, box_h / ih)
+                    w, h = iw * k, ih * k
+                    x = reader.IMG_X * s + (box_w - w) / 2
+                    top_y = y + (box_h - h) / 2
+                    g.image(image, round(x), round(top_y), round(w), round(h))
+                    g.rounded(x, top_y, w, h, 3 * s, outline=argb(90, 190, 220, 255), width=max(1.0, 1.5 * s))
+                    left = reader.IMG_X * s
+                    g.text(caption, g.font(LIGHT, 20 * s), HINT_COLOR, left, top_y + h + 4 * s, box_w,
+                           caption_h, gdip.ALIGN_CENTER)
+                finally:
+                    image.close()
+            y += box_h + caption_h + gap
 
     def _loading_layer(self, g, width, height, state) -> None:
         s = scale(width, height)
@@ -727,6 +829,8 @@ class Painter:
             near = max(0.0, 1 - abs(y - top) / max(1.0, bottom - top))
             g.text(items[selected], self._fit(g, items[selected], LIGHT, 40 * s, box), a(_mul_alpha(TEXT, near)),
                    left + 30 * s + dx, top, box, bottom - top)
+            return
+        if screen.is_page:
             return
         note = state.get("subtitle") or ""
         if not note or note.startswith("Загрузка"):
@@ -803,18 +907,41 @@ class Splash:
             self._set_state({"title": title, "subtitle": subtitle, "items": [], "selected": 0})
             user32.PostMessageW(self.hwnd, WM_SPLASH_SHOW, 0, 0)
 
-    def show_menu(self, title: str, items: list[str], selected: int, hint: str = "") -> None:
-        """Меню (главное по RESET или выбор игры сборника). Пока оно открыто, окно само не прячется."""
+    def show_menu(self, title: str, items: list[str], selected: int, hint: str = "",
+                  hints: list | None = None, note: str = "") -> None:
+        """Меню (главное по RESET или выбор игры сборника). Пока оно открыто, окно само не прячется.
+        hints — подсказки кнопок внизу справа [(слово, значок)], note — строка внизу слева."""
         if self.hwnd:
-            self._set_state({"title": title, "subtitle": hint, "items": list(items), "selected": selected})
+            self._set_state({"title": title, "subtitle": hint, "items": list(items), "selected": selected,
+                             "hints": hints, "note": note})
             user32.PostMessageW(self.hwnd, WM_SPLASH_SHOW, 1, 0)
+
+    def show_page(self, page: dict, pos: str, direction: int = 1) -> None:
+        """Страница книжки (reader.py); direction -1 — листаем назад, страница выезжает слева."""
+        if self.hwnd:
+            self._set_state({"title": "", "subtitle": "", "items": [], "selected": 0, "page": page, "pos": pos,
+                             "dir": direction})
+            user32.PostMessageW(self.hwnd, WM_SPLASH_SHOW, 1, 0)
+
+    def paginate(self, doc: dict) -> list[dict]:
+        """Разложить книжку по страницам, измеряя текст тем же шрифтом, каким он будет нарисован."""
+        image = gdip.Image.blank(4, 4)
+        try:
+            with gdip.Graphics.on_image(image) as g:
+                font = g.font(LIGHT, PAGE_TEXT)
+                return reader.paginate(doc, lambda text: g.paragraph_height(text, font, reader.TEXT_W))
+        finally:
+            image.close()
 
     def select(self, selected: int) -> None:
         self._update(selected=selected)
 
-    def update_items(self, items: list[str]) -> None:
-        """Сменить подписи пунктов на месте (меню настроек) — без перехода между экранами."""
-        self._update(items=list(items))
+    def update_items(self, items: list[str], note: str | None = None) -> None:
+        """Сменить подписи пунктов (и строку внизу) на месте — без перехода между экранами."""
+        if note is None:
+            self._update(items=list(items))
+        else:
+            self._update(items=list(items), note=note)
 
     def _update(self, **changes) -> None:
         if self.hwnd and self._state["items"]:
@@ -833,12 +960,12 @@ class Splash:
     @property
     def showing_menu(self) -> bool:
         """Сейчас открыто меню (а не заставка загрузки и не пустое окно)."""
-        return bool(self._state["items"])
+        return bool(self._state["items"] or self._state.get("page"))
 
     def hide_menu(self) -> None:
         """Спрятать окно, только если в нём всё ещё меню (а не заставка загрузки, которая его сменила)."""
-        if self._state["items"]:
-            self._state = {**self._state, "items": []}
+        if self.showing_menu:
+            self._state = {**self._state, "items": [], "page": None}
             self.hide()
 
     def play(self, name: str) -> None:

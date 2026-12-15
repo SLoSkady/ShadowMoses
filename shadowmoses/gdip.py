@@ -1,4 +1,4 @@
-"""Тонкая обёртка над GDI+ (gdiplus.dll есть в любой Windows): сглаженные фигуры, полупрозрачность,
+﻿"""Тонкая обёртка над GDI+ (gdiplus.dll есть в любой Windows): сглаженные фигуры, полупрозрачность,
 текст и картинки JPEG/PNG. Нужна заставке и меню — обычный GDI так не умеет.
 """
 
@@ -241,6 +241,31 @@ class Graphics:
             gdiplus.GdipDrawString(self.g, ctypes.c_wchar_p(text), -1, font, ctypes.byref(rect), fmt, brush)
         finally:
             gdiplus.GdipDeleteBrush(brush)
+            gdiplus.GdipDeleteStringFormat(fmt)
+
+    def paragraph(self, text: str, font, color: int, x: float, y: float, w: float, h: float,
+                  align: int = ALIGN_NEAR) -> None:
+        """Текст с переносом строк в прямоугольнике (сверху вниз)."""
+        fmt = _new(gdiplus.GdipCreateStringFormat, 0, 0)
+        brush = _new(gdiplus.GdipCreateSolidFill, ctypes.c_uint32(color))
+        try:
+            gdiplus.GdipSetStringFormatAlign(fmt, align)
+            gdiplus.GdipSetStringFormatLineAlign(fmt, ALIGN_NEAR)
+            rect = RectF(x, y, w, h)
+            gdiplus.GdipDrawString(self.g, ctypes.c_wchar_p(text), -1, font, ctypes.byref(rect), fmt, brush)
+        finally:
+            gdiplus.GdipDeleteBrush(brush)
+            gdiplus.GdipDeleteStringFormat(fmt)
+
+    def paragraph_height(self, text: str, font, width: float) -> float:
+        """Высота текста с переносом строк при ширине width."""
+        fmt = _new(gdiplus.GdipCreateStringFormat, 0, 0)
+        try:
+            layout, box = RectF(0, 0, width, 100000), RectF()
+            gdiplus.GdipMeasureString(self.g, ctypes.c_wchar_p(text), -1, font, ctypes.byref(layout), fmt,
+                                      ctypes.byref(box), None, None)
+            return box.Height
+        finally:
             gdiplus.GdipDeleteStringFormat(fmt)
 
     def measure(self, text: str, font) -> float:

@@ -52,6 +52,11 @@ class Layout:
         return self.system / "runtime"
 
     @property
+    def music(self) -> Path:
+        """Музыка для плеера в меню (R2): WAV / MP3 / WMA / M4A."""
+        return self.root / "Music"
+
+    @property
     def theme(self) -> Path:
         """Оформление меню: кадры фона (bg/*.jpg), логотип (logo.png), звуки (*.wav). Необязательно."""
         return self.system / "theme"
