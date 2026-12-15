@@ -395,3 +395,67 @@ class SessionStoreTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class GameMenuTests(unittest.TestCase):
+    """RESET во время игры PS1/PS2: пауза и меню поверх игры."""
+
+    def make(self, answers):
+        from shadowmoses.console import OpenHome
+        self.OpenHome = OpenHome
+        self.emulators = FakeEmulators()
+        self.ps2 = self.emulators.by_platform["ps2"]
+        self.ps2.supports_pause = True
+        self.ps2.pauses = []
+        self.ps2.toggle_pause = lambda process: self.ps2.pauses.append(process) or True
+        self.asked, self.log = [], []
+        answers = iter(answers)
+
+        def menu(title, items, adjust=None):
+            self.asked.append((title, items))
+            return next(answers)
+
+        self.console = Console(LIBRARY, self.emulators, watch_process=lambda s: None, menu=menu,
+                               hide_menu=lambda: self.log.append("hide"),
+                               leave_menu=lambda: self.log.append("leave"),
+                               wait_release=lambda: self.log.append("release"),
+                               on_game_closed=lambda: self.log.append("closed"))
+        self.console.handle(DiscInserted("E:", "MGS2"))
+        return self.console.session
+
+    def test_resume_unpauses_and_keeps_game(self):
+        session = self.make([0])
+        self.console.handle(self.OpenHome("RESET"))
+        self.assertEqual(self.asked[0], ("Metal Gear Solid 2", ["Продолжить: Metal Gear Solid 2", "Выйти из игры"]))
+        self.assertEqual(len(self.ps2.pauses), 2)        # пауза и снова игра
+        self.assertIs(self.console.session, session)
+        self.assertEqual(self.log, ["leave", "release"])  # музыка не останавливается, ✕ не доходит до игры
+        self.assertEqual(self.ps2.stopped, [])
+
+    def test_accidental_reset_or_back_returns_to_game(self):
+        from shadowmoses.picker import CANCELLED
+        for answer in (CANCELLED, None):
+            session = self.make([answer])
+            self.console.handle(self.OpenHome("RESET"))
+            self.assertIs(self.console.session, session)
+            self.assertEqual(self.ps2.stopped, [])
+
+    def test_exit_closes_game_and_opens_home(self):
+        self.make([1, None])
+        self.console.handle(self.OpenHome("RESET"))
+        self.assertIsNone(self.console.session)
+        self.assertEqual(len(self.ps2.stopped), 1)
+        self.assertEqual(len(self.ps2.pauses), 1)        # снимать с паузы нечего — игра закрыта
+        self.assertEqual(self.asked[1][0], "")           # дальше — обычное главное меню
+        self.assertEqual(self.log, ["hide"])
+
+    def test_pc_game_reset_still_exits(self):
+        self.make([None])
+        self.console.handle(DiscInserted("E:", "MGS4"))
+        self.console.handle(self.OpenHome("RESET"))
+        self.assertEqual(self.asked[0][0], "")           # сразу главное меню, без паузы
+
+    def test_game_closed_by_itself_notifies(self):
+        session = self.make([])
+        self.console.handle(GameExited(session.id))
+        self.assertEqual(self.log, ["closed"])

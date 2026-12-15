@@ -77,6 +77,7 @@ class OpenHome:
 PS2_SYSTEM = Game(id="ps2_bios", title="Системное меню PS2", platform="ps2", discs=(Disc(label="", number=1),))
 
 HOME_PLAY, HOME_BONUS, HOME_BIOS, HOME_SETTINGS, HOME_CLOSE = "play", "bonus", "bios", "settings", "close"
+GAME_RESUME, GAME_EXIT = "resume", "exit"
 BONUS_EMPTY = "Скоро здесь появятся новые игры"
 
 
@@ -168,6 +169,9 @@ class Console:
         settings: SettingsStore | None = None,
         on_settings_changed: Callable[[Settings], None] = lambda s: None,
         read: Callable[[Game], int | None] = lambda game: None,
+        leave_menu: Callable[[], None] | None = None,
+        wait_release: Callable[[], None] = lambda: None,
+        on_game_closed: Callable[[], None] = lambda: None,
     ):
         self._library = library
         self._emulators = emulators
@@ -182,6 +186,9 @@ class Console:
         self._settings = settings  # раздел «Настройки» меню RESET (None — раздела нет)
         self._on_settings_changed = on_settings_changed
         self._read = read  # книжка из «Бонуса» (бэкстейдж): None — назад, CANCELLED — меню закрыли
+        self._leave_menu = leave_menu or hide_menu  # убрать меню, возвращаясь в игру (музыка играет дальше)
+        self._wait_release = wait_release  # дождаться, пока отпустят кнопки, — чтобы ✕ не дошёл до игры
+        self._on_game_closed = on_game_closed  # игра закрылась сама или SELECT + START (не из меню)
         self._store = store
         self._home_ports = home_ports  # какой геймпад в каком порту — по гнёздам на корпусе (padports.py)
         self._queue: queue.Queue = queue.Queue()
@@ -302,6 +309,7 @@ class Console:
             return
         log.info("Выход из игры (%s)", event.source)
         self._stop_session()
+        self._on_game_closed()
 
     def home_items(self) -> list[tuple[str, str]]:
         """Пункты главного меню: (код, подпись)."""
@@ -326,6 +334,10 @@ class Console:
         return found[1].title if found else None
 
     def _on_open_home(self, event: OpenHome) -> None:
+        session = self._session
+        if session is not None and getattr(session.emulator, "supports_pause", False) and self._alive(session):
+            self._game_menu(session, event.source)
+            return
         if self._session is not None:
             log.info("Выход из игры (%s)", event.source)
             self._stop_session()
@@ -410,6 +422,49 @@ class Console:
         if session is not None and session.id == event.session_id:
             log.info("Игра закрыта: %s", session.game.title)
             self._set_session(None)
+            self._on_game_closed()
+
+    @staticmethod
+    def _alive(session: Session) -> bool:
+        poll = getattr(session.process, "poll", None)
+        return poll is None or poll() is None
+
+    def game_menu_items(self, session: Session) -> list[tuple[str, str]]:
+        items = [(GAME_RESUME, f"Продолжить: {session.game.title}"), (GAME_EXIT, "Выйти из игры")]
+        if self._settings is not None:
+            items.append((HOME_SETTINGS, "Настройки"))
+        return items
+
+    def _game_menu(self, session: Session, source: str) -> None:
+        """RESET во время игры PS1/PS2: пауза и меню поверх игры, как кнопка PS на PS5.
+        Игра закрывается только через «Выйти из игры» или другим диском; случайный RESET — обратно в игру."""
+        log.info("Пауза и меню поверх игры (%s)", source)
+        paused = session.emulator.toggle_pause(session.process)
+        leave = True
+        try:
+            while True:
+                items = self.game_menu_items(session)
+                choice = self._menu(session.game.title, [text for _code, text in items])
+                code = items[choice][0] if choice is not None and choice >= 0 else GAME_RESUME
+                if code == HOME_SETTINGS:
+                    if self._settings_menu():
+                        break  # меню закрыли (RESET) — обратно в игру
+                    continue
+                if code == GAME_EXIT:
+                    leave = False
+                    log.info("Выход из игры (меню)")
+                    self._stop_session()
+                    self._home_loop()
+                    return
+                break
+        finally:
+            if leave:
+                self._leave_menu()
+                self._wait_release()
+                if paused and self._session is session and self._alive(session):
+                    session.emulator.toggle_pause(session.process)
+            else:
+                self._hide_menu()
 
     def _on_launch_from_drive(self, quiet: bool = False) -> None:
         if quiet:

@@ -112,6 +112,15 @@ class Menu:
         self._held = set(held)
 
 
+def wait_release(xinput, keyboard: Callable[[int], bool] = _keyboard, limit: float = 1.5,
+                 sleep: Callable[[float], None] = time.sleep) -> None:
+    """Подождать, пока отпустят все кнопки (не дольше limit): нажатие ✕ в меню не должно дойти до игры."""
+    for _ in range(int(limit / 0.02)):
+        if not read_controls(xinput, keyboard):
+            return
+        sleep(0.02)
+
+
 CANCELLED = -1  # меню закрыли снаружи: кнопкой RESET или вставленным диском
 
 _cancel = threading.Event()

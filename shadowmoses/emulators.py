@@ -110,6 +110,8 @@ class Emulator:
     name = "?"
     supports_disc_change = False
     supports_port_swap = False  # можно ли переставить геймпад в другой порт посреди игры
+    supports_pause = False      # можно ли поставить игру на паузу (RESET в игре — меню поверх неё)
+    PAUSE_HOTKEY = "Keyboard/F14"
     settings: list[Setting] = []      # что принудительно ставим в настройках эмулятора
     new_ini_settings: list[Setting] = []  # что нужно, если файла настроек ещё нет
 
@@ -149,6 +151,20 @@ class Emulator:
 
     def change_disc(self, process, game: Game, boot: Disc, current: Disc, target: Disc) -> bool:
         return False
+
+    def toggle_pause(self, process) -> bool:
+        """Пауза / продолжить: служебная клавиша эмулятора. False — окно игры не нашлось."""
+        if not self.supports_pause:
+            return False
+        if self.dry_run:
+            return True
+        hwnd = self.main_window(process)
+        if hwnd is None:
+            return False
+        if not winapi.force_foreground(hwnd):
+            log.warning("Окно %s не стало активным — пауза может не сработать", self.name)
+        winapi.press_key(winapi.VK_F14)
+        return True
 
     def configure_pads(self, ini: IniFile, ports: Ports) -> None:
         """Привязать геймпады (у каждого эмулятора свои названия кнопок)."""
@@ -268,6 +284,7 @@ class Emulator:
 
 class Pcsx2(Emulator):
     name = "PCSX2"
+    supports_pause = True
     new_ini_settings = [("UI", "SettingsVersion", 1)]
     settings = [
         ("UI", "SetupWizardIncomplete", False),  # не показывать мастер первого запуска
@@ -280,6 +297,7 @@ class Pcsx2(Emulator):
         # Точность смешивания цветов: High. Её советует база игр PCSX2 для MGS2, MGS3, Tekken 5 —
         # иначе в игре всплывает предупреждение, а блики и полупрозрачность хуже. 0 мин. … 5 макс.
         ("EmuCore/GS", "accurate_blending_unit", 3),
+        ("Hotkeys", "TogglePause", Emulator.PAUSE_HOTKEY),  # этой клавишей программа ставит паузу (RESET)
     ]
 
     @property
@@ -325,6 +343,7 @@ class DuckStation(Emulator):
     name = "DuckStation"
     supports_disc_change = True
     supports_port_swap = True
+    supports_pause = True
     DISC_HOTKEY = "Keyboard/F13"
     settings = [
         ("Main", "SetupWizardIncomplete", False),
@@ -341,6 +360,7 @@ class DuckStation(Emulator):
         ("BIOS", "PatchFastBoot", True),
         ("Logging", "LogToFile", True),
         ("Hotkeys", "SwitchToNextDisc", DISC_HOTKEY),  # этой клавишей программа меняет диск
+        ("Hotkeys", "TogglePause", Emulator.PAUSE_HOTKEY),  # этой — ставит паузу (RESET)
     ]
 
     @property

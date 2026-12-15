@@ -152,6 +152,10 @@ def main(argv: list[str] | None = None) -> int:
         menu=open_menu,
         hide_menu=close_menu,
         read=read_document,
+        # RESET в игре PS1/PS2: меню поверх игры на паузе; вернулись в игру — музыка играет дальше
+        leave_menu=lambda: splash.hide_menu(),
+        wait_release=lambda: picker.wait_release(xinput),
+        on_game_closed=lambda: None if splash.showing_menu else music.on_menu_close(),
         has_ps2_bios=emulators.for_game(PS2_SYSTEM).has_bios,
         settings=prefs,
         on_settings_changed=lambda s: (apply_menu_sound(splash, s), music.apply_volume()),

@@ -45,6 +45,7 @@ KEYEVENTF_KEYUP = 0x0002
 MAPVK_VK_TO_VSC = 0
 VK_MENU = 0x12  # Alt
 VK_F13 = 0x7C   # клавиши F13 нет на обычных клавиатурах — удобно для служебных команд
+VK_F14 = 0x7D   # пауза эмулятора (меню RESET поверх игры)
 
 DESKTOPVERTRES = 117  # GetDeviceCaps: настоящая высота экрана
 
