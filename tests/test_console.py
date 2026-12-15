@@ -441,13 +441,27 @@ class GameMenuTests(unittest.TestCase):
             self.assertEqual(self.ps2.stopped, [])
 
     def test_exit_closes_game_and_opens_home(self):
-        self.make([1, None])
+        self.make([1, 1, None])                          # «Выйти из игры» → «Да» → главное меню закрыли
         self.console.handle(self.OpenHome("RESET"))
+        self.assertEqual(self.asked[1], ("Выйти из игры?", ["Нет, вернуться", "Да, выйти из игры"]))
         self.assertIsNone(self.console.session)
         self.assertEqual(len(self.ps2.stopped), 1)
         self.assertEqual(len(self.ps2.pauses), 1)        # снимать с паузы нечего — игра закрыта
-        self.assertEqual(self.asked[1][0], "")           # дальше — обычное главное меню
+        self.assertEqual(self.asked[2][0], "")           # дальше — обычное главное меню
         self.assertEqual(self.log, ["hide"])
+
+    def test_exit_needs_confirmation(self):
+        from shadowmoses.picker import CANCELLED
+        session = self.make([1, 0, 1, None, 0])          # «Выйти» → «Нет» → «Выйти» → ○ → «Продолжить»
+        self.console.handle(self.OpenHome("RESET"))
+        self.assertIs(self.console.session, session)     # игра жива
+        self.assertEqual([t for t, _i in self.asked], ["Metal Gear Solid 2", "Выйти из игры?",
+                                                       "Metal Gear Solid 2", "Выйти из игры?",
+                                                       "Metal Gear Solid 2"])
+        session = self.make([1, CANCELLED])              # RESET на вопросе — обратно в игру
+        self.console.handle(self.OpenHome("RESET"))
+        self.assertIs(self.console.session, session)
+        self.assertEqual(len(self.ps2.pauses), 2)
 
     def test_untracked_pc_game_reset_opens_home(self):
         self.make([None])

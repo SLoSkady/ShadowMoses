@@ -127,8 +127,17 @@ class Emulator:
             self.splash.show(title, note)
 
     def hide_splash(self) -> None:
-        if self.splash is not None:
+        """Убрать заставку загрузки — но не меню, если его уже открыли кнопкой RESET поверх игры."""
+        if self.splash is None:
+            return
+        hide_loading = getattr(self.splash, "hide_loading", None)
+        if hide_loading is not None:
+            hide_loading()
+        else:
             self.splash.hide()
+
+    def _menu_open(self) -> bool:
+        return bool(getattr(self.splash, "showing_menu", False))
 
     @property
     def folder(self) -> Path:
@@ -233,6 +242,9 @@ class Emulator:
         held_since = None
         gained_tick = None  # когда окно игры стало активным (в тиках Windows)
         while process.poll() is None and time.monotonic() - start < limit:
+            if self._menu_open():
+                log.info("Открыто меню поверх %s — окно игры больше не вывожу вперёд", self.name)
+                return
             hwnd = self.main_window(process)
             if hwnd:
                 _fg, fg_pid, fg_title = winapi.foreground_window()

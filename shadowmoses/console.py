@@ -79,6 +79,9 @@ PS2_SYSTEM = Game(id="ps2_bios", title="Системное меню PS2", platfo
 
 HOME_PLAY, HOME_BONUS, HOME_BIOS, HOME_SETTINGS, HOME_CLOSE = "play", "bonus", "bios", "settings", "close"
 GAME_RESUME, GAME_EXIT = "resume", "exit"
+CONFIRM_NO = "Нет, вернуться"
+CONFIRM_EXIT = "Да, выйти из игры"
+CONFIRM_CLOSE = "Да, закрыть меню"
 BONUS_EMPTY = "Скоро здесь появятся новые игры"
 
 
@@ -367,6 +370,9 @@ class Console:
                               else "Закрыть игру. Несохранённый прогресс пропадёт"),
             "Начать заново": "Запустить игру с самого начала. Сохранения на карте памяти останутся",
             "Доп игры": "Игры, которым не досталось своего диска",
+            CONFIRM_EXIT: ("Игра закроется. В следующий раз можно будет продолжить с этого места" if snapshots
+                           else "Игра закроется. Несохранённый прогресс пропадёт"),
+            CONFIRM_CLOSE: "Меню снова откроется по кнопке RESET",
         }
         prefixes = [
             ("Играть: ", "Запустить игру"),
@@ -454,7 +460,17 @@ class Console:
                 if self._settings_menu():
                     return
                 continue
+            if code == HOME_CLOSE and self._confirm("Закрыть меню?", CONFIRM_CLOSE) == "no":
+                continue  # передумали — снова главное меню
             return
+
+    def _confirm(self, title: str, yes: str) -> str:
+        """Подтверждение: «Нет» стоит первым — случайное ✕ ничего не сделает.
+        "yes" / "no" (○ или «Нет») / "cancel" (меню закрыли снаружи — RESET)."""
+        choice = self._menu(title, [CONFIRM_NO, yes])
+        if choice is not None and choice < 0:
+            return "cancel"
+        return "yes" if choice == 1 else "no"
 
     def _settings_menu(self) -> bool:
         """Раздел «Настройки»: ←/→ меняют значение, сразу сохраняется. True — меню закрыли снаружи."""
@@ -544,6 +560,11 @@ class Console:
                         break  # меню закрыли (RESET) — обратно в игру
                     continue
                 if code == GAME_EXIT:
+                    answer = self._confirm("Выйти из игры?", CONFIRM_EXIT)
+                    if answer == "no":
+                        continue
+                    if answer == "cancel":
+                        break  # RESET на вопросе — обратно в игру
                     leave = False
                     log.info("Выход из игры (меню)")
                     self._stop_session()

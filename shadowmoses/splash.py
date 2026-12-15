@@ -76,7 +76,7 @@ BG_FPS = 30            # сколько из них показывать: ров
 RENDER_FPS = 60        # меню, рамка выбора, переходы
 INTRO_FPS = 30         # кадров заставки при включении в секунду
 FADE_IN = 0.30         # секунды: окно проявляется
-FADE_OUT = 0.25        # окно гаснет
+FADE_OUT = 0.40        # окно гаснет (меню закрыли, игра запустилась)
 CROSSFADE = 0.50       # смена экрана (меню → подменю, меню → загрузка)
 SLIDE = 16             # на сколько точек (экрана 1280×720) новый экран выезжает справа (меньше — спокойнее)
 SELECT_SPEED = 13.0    # как быстро рамка выбора догоняет пункт (больше — быстрее)
@@ -1210,6 +1210,11 @@ class Splash:
     def hide(self) -> None:
         if self.hwnd:
             user32.PostMessageW(self.hwnd, WM_SPLASH_HIDE, 0, 0)
+
+    def hide_loading(self) -> None:
+        """Спрятать окно, только если в нём заставка загрузки (а не меню, книжка или заставка при включении)."""
+        if self.hwnd and not self.showing_menu and not self._state.get("intro"):
+            self.hide()
 
     @property
     def showing_menu(self) -> bool:
