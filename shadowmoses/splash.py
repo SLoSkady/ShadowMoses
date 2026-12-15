@@ -902,6 +902,20 @@ class Painter:
                 g.line(HINT_COLOR, cx - icon, y + icon, cx + icon, y - icon, pen)
             x = cx - icon - 36 * s
 
+    def _buttons_width(self, g, s, hints) -> float:
+        """Ширина ряда подсказок кнопок (как его рисует _buttons)."""
+        font = g.font(LIGHT, 26 * s)
+        icon = 9 * s
+        total = 0.0
+        for word, kind in hints:
+            extra = 2 * icon
+            if kind == "lr":
+                extra += icon * 1.2
+            elif kind in PILLS:
+                extra += PILLS[kind][1] * s - 2 * icon
+            total += g.measure(word, font) + 10 * s + extra + 36 * s
+        return total
+
     def _description(self, g, width, height, s, screen, now, alpha, dx) -> None:
         """Подсказка к выбранному пункту — над «Вставьте диск» (или внизу, если этой строки нет)."""
         state = screen.state
@@ -912,9 +926,14 @@ class Painter:
         if screen.desc_sel != selected:
             screen.desc_sel, screen.desc_since = selected, now
         k = ease((now - screen.desc_since) / DESC_FADE) * alpha
-        bottom_line = not state.get("title") or state.get("note")
-        y = height - (132 if bottom_line else 90) * s
-        w = width * 0.58
+        if not state.get("title") or state.get("note"):
+            # главное меню: над строкой «Вставьте диск» (пунктов там немного — места хватает)
+            y, w = height - 132 * s, width * 0.58
+        else:
+            # подменю: в нижней строке, но не дальше начала подсказок кнопок справа
+            y = height - 90 * s
+            left_of_hints = width - 80 * s - self._buttons_width(g, s, state.get("hints") or MENU_HINTS)
+            w = min(width * 0.58, left_of_hints - 80 * s - 40 * s)
         text = texts[selected]
         g.text(text, self._fit(g, text, LIGHT, 26 * s, w), _mul_alpha(DESC_COLOR, k), 80 * s + dx, y, w, 50 * s)
 

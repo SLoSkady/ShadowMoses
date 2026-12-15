@@ -461,6 +461,7 @@ class PcLauncher(Emulator):
     def __init__(self, layout: Layout, dry_run: bool = False):
         super().__init__(layout, dry_run)
         self._freezer = None
+        self._minimized = None  # окно игры, свёрнутое на время паузы
 
     def toggle_pause(self, process) -> bool:
         """Заморозить игру или разморозить её. Только для exe, который мы запустили сами."""
@@ -471,13 +472,26 @@ class PcLauncher(Emulator):
             self._freezer = Freezer()
         if self._freezer.frozen:
             self._freezer.thaw()
+            if self._minimized is not None:  # игру сворачивали — разворачиваем обратно на весь экран
+                hwnd, self._minimized = self._minimized, None
+                winapi.restore(hwnd)
+                time.sleep(0.2)
+                winapi.force_foreground(hwnd)
             return True
+        # Эксклюзивный полноэкранный режим (например, Metal Gear Rising): поверх такой игры меню не видно —
+        # сначала сворачиваем её, как при Alt+Tab, и только потом замораживаем.
+        if winapi.exclusive_fullscreen():
+            hwnd = self.main_window(process)
+            if hwnd and winapi.minimize(hwnd):
+                log.info("%s в эксклюзивном полноэкранном режиме — свернул перед паузой", self.name)
+                self._minimized = hwnd
         return self._freezer.freeze(process.pid)
 
     def thaw(self) -> None:
         """Разморозить, если заморожено (перед закрытием игры и при выходе из программы)."""
         if self._freezer is not None and self._freezer.frozen:
             self._freezer.thaw()
+        self._minimized = None
 
     def stop(self, process, timeout: float = 10.0) -> None:
         self.thaw()  # замороженная игра не закроется сама

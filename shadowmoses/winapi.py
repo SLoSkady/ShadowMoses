@@ -465,3 +465,39 @@ def wait_mutex_free(name: str, timeout: float) -> bool:
 def close_handle(handle) -> None:
     if handle:
         kernel32.CloseHandle(handle)
+
+
+QUNS_RUNNING_D3D_FULL_SCREEN = 3
+
+
+def exclusive_fullscreen() -> bool:
+    """На экране игра в эксклюзивном полноэкранном режиме (Direct3D): поверх неё окна не видны."""
+    state = ctypes.c_int(0)
+    try:
+        if ctypes.windll.shell32.SHQueryUserNotificationState(ctypes.byref(state)) != 0:
+            return False
+    except (OSError, AttributeError):
+        return False
+    return state.value == QUNS_RUNNING_D3D_FULL_SCREEN
+
+
+SW_MINIMIZE, SW_RESTORE = 6, 9
+user32.ShowWindowAsync.argtypes = [wt.HWND, ctypes.c_int]
+user32.ShowWindowAsync.restype = wt.BOOL
+
+
+def minimize(hwnd, wait: float = 2.0) -> bool:
+    """Свернуть окно (как Alt+Tab из полноэкранной игры) и дождаться, пока оно свернётся."""
+    user32.ShowWindowAsync(hwnd, SW_MINIMIZE)
+    deadline = time.monotonic() + wait
+    while time.monotonic() < deadline:
+        if user32.IsIconic(hwnd):
+            time.sleep(0.3)  # экран успевает вернуться в разрешение рабочего стола
+            return True
+        time.sleep(0.05)
+    return bool(user32.IsIconic(hwnd))
+
+
+def restore(hwnd) -> None:
+    user32.ShowWindowAsync(hwnd, SW_RESTORE)
+
