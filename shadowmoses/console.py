@@ -84,7 +84,8 @@ STATS_TITLE = "Статистика"
 ABOUT_TITLE = "Об этой консоли"
 CANCELLED_MENU = -1  # как picker.CANCELLED: меню закрыли снаружи (RESET)
 STATS_EMPTY = "Пока ничего не сыграно"
-STATS_HINTS = [("назад", "circle"), ("обнулить", "cross")]
+STATS_HINTS = [("назад", "circle"), ("обнулить", "triangle")]
+TRIANGLE = 1000  # как picker.TRIANGLE: в статистике нажали △ на пункте
 GAME_RESUME, GAME_EXIT = "resume", "exit"
 CONFIRM_NO = "Нет, вернуться"
 CONFIRM_EXIT = "Да, выйти из игры"
@@ -500,7 +501,7 @@ class Console:
             return
 
     def _stats_menu(self) -> bool:
-        """«Статистика»: время по играм, ✕ — обнулить (с подтверждением). True — меню закрыли снаружи."""
+        """«Статистика»: время по играм, △ — обнулить (с подтверждением). True — меню закрыли снаружи."""
         selected_id = None
         while True:
             rows = self._stats.items()
@@ -518,16 +519,16 @@ class Console:
             texts = [text for _id, text, _d in entries] or [STATS_EMPTY]
             self._extra_desc = {text: desc for _id, text, desc in entries}
             try:
-                choice = self._menu(STATS_TITLE, texts, hints=STATS_HINTS)
+                choice = self._menu(STATS_TITLE, texts, hints=STATS_HINTS, triangle=True)
             finally:
                 self._extra_desc = {}
             if choice is None:
                 return False
             if choice < 0:
                 return True
-            if not entries:
-                continue
-            game_id, text, _desc = entries[choice]
+            if not entries or choice < TRIANGLE:
+                continue  # ✕ здесь ничего не делает — обнуляет только △ (с подтверждением)
+            game_id, text, _desc = entries[choice - TRIANGLE]
             name = text.split("  · ")[0]
             question = "Обнулить всю статистику?" if game_id is None else f"Обнулить «{name}»?"
             answer = self._confirm(question, CONFIRM_RESET)

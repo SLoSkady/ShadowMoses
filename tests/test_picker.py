@@ -366,3 +366,28 @@ class ScreensaverTests(unittest.TestCase):
                                clock=lambda: now[0], sleep=sleep, sound=None, cursor_pos=lambda: (5, 5))
         self.assertEqual(Splash.calls, [True, False])  # включилась от простоя, первое ✕ её убрало
         self.assertEqual(result, 0)                      # и только второе ✕ выбрало пункт
+
+
+class TriangleTests(unittest.TestCase):
+    def test_cross_ignored_triangle_returns_offset(self):
+        class Splash:
+            hwnd = 1
+
+            def show_menu(self, *a):
+                pass
+
+            def select(self, i):
+                pass
+
+            def hide(self):
+                pass
+
+        presses = iter([{picker.VK_DOWN}, set(), {picker.VK_RETURN}, set(), {picker.VK_BACK}])
+        state = {"keys": set()}
+
+        def sleep(_):
+            state["keys"] = next(presses, set())
+
+        result = picker.choose(Splash(), None, "Статистика", ["a", "b"], keyboard=lambda vk: vk in state["keys"],
+                               sleep=sleep, sound=None, triangle=True)
+        self.assertEqual(result, picker.TRIANGLE + 1)   # ✕ пропущен, △ на втором пункте

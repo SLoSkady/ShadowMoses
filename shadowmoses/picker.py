@@ -162,6 +162,7 @@ def wait_release(xinput, keyboard: Callable[[int], bool] = _keyboard, limit: flo
 
 
 CANCELLED = -1  # меню закрыли снаружи: кнопкой RESET или вставленным диском
+TRIANGLE = 1000  # choose(triangle=True): нажали △ на пункте — вернётся TRIANGLE + номер пункта
 
 _cancel = threading.Event()
 _active = threading.Event()
@@ -204,7 +205,7 @@ def choose(splash, xinput, title: str, items: list[str], timeout: float = 120.0,
            adjust: Callable[[int, int], list[str]] | None = None,
            music: Callable[[], int | None] | None = None, busy: Callable[[], bool] = lambda: False,
            descriptions: list[str] | None = None, hints: list | None = None,
-           cursor_pos: Callable[[], tuple[int, int]] = _cursor) -> int | None:
+           cursor_pos: Callable[[], tuple[int, int]] = _cursor, triangle: bool = False) -> int | None:
     """Показать меню и дождаться выбора.
 
     Номер пункта; None — «назад» или никто ничего не выбрал; CANCELLED — меню закрыли снаружи.
@@ -212,6 +213,7 @@ def choose(splash, xinput, title: str, items: list[str], timeout: float = 120.0,
     убрать его — забота вызывающего.
     adjust — меню настроек: ←/→ и ✕ меняют значение пункта (adjust(номер, -1 / +1 / 0 для ✕) → новые подписи),
     меню остаётся открытым до «назад».
+    triangle — △ вместо ✕: ✕ ничего не делает, а △ возвращает TRIANGLE + номер пункта (обнулить в статистике).
     music — что открыть по R2 (плеер); после него меню возвращается. timeout отсчитывается от последнего
     нажатия, и пока busy() (например, играет музыка) меню само не закрывается.
     """
@@ -284,7 +286,11 @@ def choose(splash, xinput, title: str, items: list[str], timeout: float = 120.0,
                 _play(splash, "move")
                 splash.update_items(items)
                 continue
-            if action == "ok":
+            if triangle and action == "triangle":
+                log.info("△ на пункте: %s", items[menu.selected])
+                _play(splash, "ok")
+                return TRIANGLE + menu.selected
+            if action == "ok" and not triangle:
                 log.info("Выбрано: %s", items[menu.selected])
                 _play(splash, "ok")
                 return menu.selected

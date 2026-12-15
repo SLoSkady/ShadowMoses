@@ -61,7 +61,7 @@ class StatsMenuTests(unittest.TestCase):
         asked = []
         answers = []
 
-        def menu(title, items, adjust=None, hints=None):
+        def menu(title, items, adjust=None, hints=None, triangle=False):
             asked.append((title, items, console.describe(title, items)))
             return answers.pop(0)
 
@@ -70,13 +70,14 @@ class StatsMenuTests(unittest.TestCase):
         clock.t += 3 * 3600
         console.handle(ExitRequested("тест"))
         self.assertEqual(console.home_items()[1][1], "Статистика")
-        # главное меню → Статистика → MGS2 → «Нет» → MGS2 → «Да, обнулить» → назад → закрыть
-        answers[:] = [1, 1, 0, 1, 1, None, None]
+        # главное меню → Статистика → ✕ на MGS2 (ничего) → △ на MGS2 → «Нет» → △ → «Да, обнулить» → назад → закрыть
+        answers[:] = [1, 1, 1001, 0, 1001, 1, None, None]
         console.handle(OpenHome("RESET"))
         stats_screen = asked[1]
         self.assertEqual(stats_screen[1], ["Всего  · 3 ч", "MGS2  · 3 ч"])
         self.assertTrue(stats_screen[2][1].startswith("Запусков: 1"))
-        self.assertEqual(asked[2][0], "Обнулить «MGS2»?")
+        self.assertEqual(asked[2][0], "Статистика")       # ✕ — ничего не обнулило
+        self.assertEqual(asked[3][0], "Обнулить «MGS2»?")
         self.assertEqual(asked[-2][1], ["Пока ничего не сыграно"])
 
 
