@@ -253,6 +253,7 @@ def main(argv: list[str] | None = None) -> int:
     autoplay = AutoPlayBlocker(should_cancel=lambda path, label: library.knows(label))
     splash = Splash(layout.theme)
     apply_menu_sound(splash, prefs.settings)
+    splash.set_music(music.now_playing)
 
     console.start()
     watcher.start()

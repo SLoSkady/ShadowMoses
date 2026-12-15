@@ -241,53 +241,129 @@ def read(splash, xinput, pages: list[dict], keyboard: Callable[[int], bool] = _k
     return None
 
 
-PLAYER_HINTS = [("закрыть", "circle"), ("пауза", "square"), ("убрать / вернуть", "triangle"), ("играть", "cross")]
+ALBUM_HINTS = [("закрыть", "circle"), ("пауза", "square"), ("открыть", "cross")]
+TRACK_HINTS = [("назад", "circle"), ("пауза", "square"), ("в очередь", "triangle"), ("играть", "cross")]
+QUEUE_HINTS = [("назад", "circle"), ("пауза", "square"), ("убрать", "triangle"), ("играть", "cross")]
+EMPTY_MUSIC = "Положите музыку в папку Music на диске"
+EMPTY_QUEUE = "Пусто: в альбоме △ добавляет трек"
+QUEUE_TITLE = "Моя очередь"
+CLOSE = "close"
 
 
 def player(splash, xinput, music, keyboard: Callable[[int], bool] = _keyboard,
            sleep: Callable[[float], None] = time.sleep) -> int | None:
-    """Плеер (music.Music) поверх меню: ↑/↓ — трек, ✕ — играть, △ — убрать из плейлиста / вернуть,
-    □ — пауза, ○ или R2 — обратно. CANCELLED — меню закрыли снаружи."""
+    """Плеер (music.Music) поверх меню. Первый экран — «Моя очередь» (до 10 треков, как в Death Stranding)
+    и альбомы; в альбоме — треки: ↑/↓ — выбор, ✕ — играть, △ — в очередь / из очереди, □ — пауза,
+    ○ — назад, R2 — закрыть плеер. None — плеер закрыли, CANCELLED — меню закрыли снаружи."""
+    from .music import QUEUE_MAX
     music.rescan()
+    _play(splash, "open")
+    albums = music.albums()
+    if not albums:
+        result = _tracks(splash, xinput, music, "Музыка", lambda: [], TRACK_HINTS, keyboard, sleep)
+        return CANCELLED if result == CANCELLED else None
+    playing_album = next((k for k, (_n, idx) in enumerate(albums) if music.current in idx), None)
+    selected = 0 if playing_album is None else playing_album + 1
+
+    def labels() -> list[str]:
+        return [f"{QUEUE_TITLE}  · {len(music.queue_indices())} из {QUEUE_MAX}"] + \
+               [f"{name}  · {len(idx)}" for name, idx in albums]
+
+    while True:
+        result = _player_menu(splash, xinput, music, "Музыка", labels, selected, ALBUM_HINTS, keyboard, sleep)
+        if result in (None, CLOSE, CANCELLED):
+            return CANCELLED if result == CANCELLED else None
+        action, selected = result
+        if action != "ok":
+            continue
+        if selected == 0:
+            result = _tracks(splash, xinput, music, QUEUE_TITLE, music.queue_indices, QUEUE_HINTS, keyboard, sleep,
+                             empty=EMPTY_QUEUE)
+        else:
+            name, indices = albums[selected - 1]
+            result = _tracks(splash, xinput, music, name, lambda idx=indices: idx, TRACK_HINTS, keyboard, sleep)
+        if result in (CLOSE, CANCELLED):
+            return CANCELLED if result == CANCELLED else None
+        _play(splash, "back")  # обратно к альбомам
+
+
+def _tracks(splash, xinput, music, title, indices, hints, keyboard, sleep, empty: str = EMPTY_MUSIC):
+    """Список треков (indices() — номера, список может меняться: очередь).
+    None — назад, CLOSE — закрыть плеер, CANCELLED — меню закрыли снаружи."""
+    titles = music.titles()
 
     def labels() -> list[str]:
         out = []
-        for i, name in enumerate(music.titles()):
-            mark = "  · играет" if i == music.current and music.playing else \
-                "  · пауза" if i == music.current and music.paused else ""
-            out.append(name + ("  · убран" if not music.in_playlist(i) else mark))
-        return out or ["Положите музыку в папку Music на диске"]
+        for i in indices():
+            marks = []
+            place = music.queue_position(i)
+            if place is not None and title != QUEUE_TITLE:
+                marks.append(f"в очереди {place}")
+            if i == music.current:
+                marks.append("играет" if music.playing else "пауза" if music.paused else "")
+            text = "  · ".join([titles[i]] + [m for m in marks if m])
+            out.append(text)
+        return out or [empty]
 
+    current = indices()
+    selected = current.index(music.current) if music.current in current else 0
+    while True:
+        result = _player_menu(splash, xinput, music, title, labels, selected, hints, keyboard, sleep)
+        if result is None or result in (CLOSE, CANCELLED):
+            return result
+        action, selected = result
+        current = indices()
+        if not current:
+            continue
+        track = current[min(selected, len(current) - 1)]
+        if action == "ok":
+            music.play(track)
+        elif action == "triangle":
+            if music.toggle_queue(track):
+                _play(splash, "move")
+            else:
+                _play(splash, "back")  # очередь полная
+            if title == QUEUE_TITLE:
+                selected = min(selected, max(0, len(indices()) - 1))
+
+
+def _player_menu(splash, xinput, music, title, labels, selected, hints, keyboard, sleep):
+    """Один экран плеера. Возвращает (действие, пункт) для ✕ и △; None — ○, CLOSE — R2, CANCELLED.
+    Экран показывается заново, только если он сменился: после ✕ / △ подписи обновляются на месте."""
     items = labels()
     menu = Menu(len(items), read_controls(xinput, keyboard))
-    menu.selected = music.current or 0
-    splash.show_menu("Музыка", items, menu.selected, "", PLAYER_HINTS, music.label())
-    _play(splash, "open")
-    note = music.label()
+    menu.selected = min(selected, len(items) - 1)
+    state = getattr(splash, "_state", None) or {}
+    if state.get("title") != title or not state.get("player"):
+        splash.show_menu(title, items, menu.selected, "", hints, "", True)
+    else:
+        splash.update_items(items)  # тот же экран: подписи могли смениться (заиграл выбранный трек)
+        splash.select(menu.selected)
     while True:
         if _cancel.is_set():
             return CANCELLED
         action = menu.feed(read_controls(xinput, keyboard))
-        has_tracks = bool(music.tracks)
-        if action in ("back", "r2"):
+        if action == "back":
             _play(splash, "back")
             return None
+        if action == "r2":
+            _play(splash, "back")
+            return CLOSE
         if action == "move":
             _play(splash, "move")
             splash.select(menu.selected)
-        elif has_tracks and action == "ok":
-            if not music.in_playlist(menu.selected):
-                music.toggle_removed(menu.selected)  # выбрал убранный трек — значит, он снова нужен
-            music.play(menu.selected)
-        elif has_tracks and action == "triangle":
-            _play(splash, "move")
-            music.toggle_removed(menu.selected)
-            if menu.selected == music.current and not music.in_playlist(menu.selected):
-                music.next()  # убрали то, что играет, — сразу следующий
-        elif has_tracks and action == "square":
+        elif action == "square":
             music.toggle_pause()
-        fresh, fresh_note = labels(), music.label()
-        if fresh != items or fresh_note != note:  # трек сменился сам или после нажатия
-            items, note = fresh, fresh_note
-            splash.update_items(items, note)
+        elif action in ("ok", "triangle"):
+            if action == "ok":
+                _play(splash, "ok")
+            return action, menu.selected
+        fresh = labels()
+        if fresh != items:  # трек сменился сам или после нажатия
+            items = fresh
+            menu.count = len(items)
+            if menu.selected >= menu.count:
+                menu.selected = menu.count - 1
+                splash.select(menu.selected)
+            splash.update_items(items)
         sleep(0.04)

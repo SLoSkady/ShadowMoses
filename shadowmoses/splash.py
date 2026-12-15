@@ -72,9 +72,9 @@ BG_FPS = 30            # сколько из них показывать: ров
 RENDER_FPS = 60        # меню, рамка выбора, переходы
 FADE_IN = 0.30         # секунды: окно проявляется
 FADE_OUT = 0.25        # окно гаснет
-CROSSFADE = 0.36       # смена экрана (меню → подменю, меню → загрузка)
+CROSSFADE = 0.50       # смена экрана (меню → подменю, меню → загрузка)
 SLIDE = 28             # на сколько точек (экрана 1280×720) новый экран выезжает справа
-SELECT_SPEED = 18.0    # как быстро рамка выбора догоняет пункт (больше — быстрее)
+SELECT_SPEED = 13.0    # как быстро рамка выбора догоняет пункт (больше — быстрее)
 
 # Цвета (ARGB)
 TEXT = argb(255, 240, 246, 255)
@@ -93,6 +93,7 @@ SEMILIGHT = ("Bahnschrift SemiLight SemiCondensed", "Bahnschrift", "Segoe UI Sem
 INSERT_DISC = "Вставьте диск, чтобы начать игру"
 MENU_HINTS = [("назад", "circle"), ("выбрать", "cross")]
 PAGE_HINTS = [("назад", "circle"), ("листать", "lr")]
+TOAST_TIME = 6.0                                # секунд висит карточка «Сейчас играет»
 PAGE_TEXT = 21                                  # размер текста книжки (в единицах 1280 × 720)
 PAGE_TEXT_COLOR = argb(235, 232, 240, 255)
 VISIBLE_ROWS = 5
@@ -106,9 +107,15 @@ def scale(width: int, height: int) -> float:
 
 
 def ease(t: float) -> float:
-    """Плавное начало и конец движения (0 → 1)."""
+    """Плавное начало и конец движения (0 → 1), мягче обычного smoothstep."""
     t = min(1.0, max(0.0, t))
-    return t * t * (3 - 2 * t)
+    return t * t * t * (t * (6 * t - 15) + 10)
+
+
+def ease_out(t: float) -> float:
+    """Быстрый старт и долгое мягкое торможение (выезд карточки)."""
+    t = min(1.0, max(0.0, t))
+    return 1 - (1 - t) ** 3
 
 
 def scroll_first(count: int, selected: int) -> int:
@@ -507,6 +514,8 @@ class Painter:
         self._fit_cache: dict[tuple, float] = {}
         self._chrome: DibImage | None = None
         self._chrome_lock = threading.Lock()
+        self.music = lambda: None  # → music.Music.now_playing(): что играет (для карточек)
+        self._covers: dict[tuple, object] = {}
 
     def _fit(self, g, text: str, names, size: float, max_width: float):
         """Шрифт, которым текст влезает в ширину: уменьшаем до 60 %, дальше — «…» на конце."""
@@ -563,8 +572,8 @@ class Painter:
         p = min(1.0, max(0.0, (now - newest.since) / CROSSFADE))
         # по очереди, а не одновременно: старый текст успевает погаснуть, прежде чем проступит новый,
         # иначе два списка на миг накладываются друг на друга
-        gone = ease(p / 0.45)
-        come = ease((p - 0.35) / 0.65)
+        gone = ease(p / 0.5)
+        come = ease((p - 0.3) / 0.7)
         out = []
         for screen in screens:
             if screen is newest:
@@ -596,6 +605,110 @@ class Painter:
         with gdip.Graphics(dc) as g:
             for screen, alpha, dx in plan:
                 self._live(g, width, height, screen, now, alpha, dx, dt)
+            self._music(g, width, height, plan, now)
+
+    def compose_music(self, g, width, height, screens, now) -> None:
+        """Только карточки музыки (для картинок-проверок)."""
+        self._music(g, width, height, self.plan(screens, now, scale(width, height)), now)
+
+    # --- музыка: карточка в плеере и выезжающая «Сейчас играет» ---------------
+
+    def _music(self, g, width, height, plan, now) -> None:
+        try:
+            info = self.music()
+        except Exception:
+            return
+        if not info:
+            return
+        s = scale(width, height)
+        in_player = [(alpha, dx) for screen, alpha, dx in plan if screen.state.get("player")]
+        for alpha, dx in in_player:
+            self._player_card(g, s, info, alpha, dx)
+        shown = sum(alpha for alpha, _dx in in_player)
+        t = now - info.get("announce", 0.0)
+        if shown < 0.5 and 0 <= t < TOAST_TIME:
+            come = ease_out(t / 0.7)
+            leave = ease((t - (TOAST_TIME - 0.6)) / 0.6)
+            k = come * (1 - leave)
+            self._toast(g, width, s, info, k * (1 - shown * 2))
+
+    def _cover(self, path, size: int):
+        key = (str(path), size)
+        if key not in self._covers:
+            image = gdip.Image.load(path) if path else None
+            scaled = None
+            if image is not None:
+                scaled = gdip.Image.blank(size, size)
+                with gdip.Graphics.on_image(scaled) as cg:
+                    iw, ih = image.size()
+                    side = min(iw, ih)
+                    k = size / side
+                    cg.image(image, round(-(iw - side) / 2 * k), round(-(ih - side) / 2 * k), round(iw * k),
+                             round(ih * k))
+                image.close()
+            if len(self._covers) > 8:
+                for old in self._covers.values():
+                    if old is not None:
+                        old.close()
+                self._covers.clear()
+            self._covers[key] = scaled
+        return self._covers[key]
+
+    @staticmethod
+    def _clock_text(seconds: float) -> str:
+        seconds = max(0, int(seconds))
+        return f"{seconds // 60}:{seconds % 60:02d}"
+
+    def _progress(self, g, a, x, y, w, h, info) -> None:
+        part = info["elapsed"] / info["length"] if info.get("length") else 0.0
+        g.rounded(x, y, w, h, h / 2, fill=a(argb(60, 220, 230, 255)))
+        if part > 0:
+            g.rounded(x, y, max(h, w * part), h, h / 2, fill=a(TEXT))
+
+    def _player_card(self, g, s, info, alpha, dx) -> None:
+        """Справа в плеере: большая обложка, название, альбом, прогресс и время."""
+        a = lambda color: _mul_alpha(color, alpha)  # noqa: E731
+        x, y, size = round(820 * s) + dx, round(150 * s), round(300 * s)
+        cover = self._cover(info.get("cover"), size)
+        if cover is not None:
+            g.blit(cover, x, y, alpha)
+        else:
+            g.rounded(x, y, size, size, 8 * s, fill=a(PANEL_FILL), outline=a(PANEL_LINE), width=max(1.0, 2 * s))
+        g.rounded(x, y, size, size, 6 * s, outline=a(argb(90, 190, 220, 255)), width=max(1.0, 1.5 * s))
+        if info.get("paused"):  # значок паузы поверх обложки
+            g.rounded(x + size / 2 - 40 * s, y + size / 2 - 40 * s, 80 * s, 80 * s, 40 * s, fill=a(argb(150, 0, 0, 0)))
+            for bx in (-14, 6):
+                g.fill_rect(a(TEXT), round(x + size / 2 + bx * s), round(y + size / 2 - 18 * s), round(8 * s),
+                            round(36 * s))
+        w = 380 * s
+        ty = y + size + 18 * s
+        g.text(info["title"], self._fit(g, info["title"], SEMILIGHT, 30 * s, w), a(TEXT), x, ty, w, 40 * s)
+        g.text(info.get("album", ""), g.font(LIGHT, 22 * s), a(HINT_COLOR), x, ty + 40 * s, w, 30 * s)
+        self._progress(g, a, x, ty + 84 * s, w, max(3.0, 5 * s), info)
+        small = g.font(LIGHT, 19 * s)
+        g.text(self._clock_text(info["elapsed"]), small, a(HINT_COLOR), x, ty + 94 * s, 120 * s, 28 * s)
+        if info.get("length"):
+            g.text(self._clock_text(info["length"]), small, a(HINT_COLOR), x + w - 120 * s, ty + 94 * s, 120 * s,
+                   28 * s, gdip.ALIGN_FAR)
+
+    def _toast(self, g, width, s, info, k) -> None:
+        """«Сейчас играет»: выезжает справа сверху, как плеер в Death Stranding 2, и уезжает обратно."""
+        if k <= 0.01:
+            return
+        a = lambda color: _mul_alpha(color, k)  # noqa: E731
+        w, h = 400 * s, 100 * s
+        x = width - (w + 40 * s) * k  # выезжает из-за правого края
+        y = 40 * s
+        g.rounded(x, y, w, h, 12 * s, fill=a(PANEL_FILL), outline=a(PANEL_LINE), width=max(1.0, 1.5 * s))
+        size = round(76 * s)
+        cover = self._cover(info.get("cover"), size)
+        if cover is not None:
+            g.blit(cover, round(x + 12 * s), round(y + 12 * s), k)
+        tx, tw = x + 12 * s + size + 16 * s, w - size - 52 * s
+        g.text("Сейчас играет", g.font(LIGHT, 16 * s), a(HINT_COLOR), tx, y + 10 * s, tw, 22 * s)
+        g.text(info["title"], self._fit(g, info["title"], SEMILIGHT, 24 * s, tw), a(TEXT), tx, y + 30 * s, tw, 32 * s)
+        g.text(info.get("album", ""), g.font(LIGHT, 16 * s), a(HINT_COLOR), tx, y + 60 * s, tw, 22 * s)
+        self._progress(g, a, tx, y + h - 14 * s, tw, max(2.0, 3 * s), info)
 
     # --- неподвижный слой ----------------------------------------------------
 
@@ -908,12 +1021,12 @@ class Splash:
             user32.PostMessageW(self.hwnd, WM_SPLASH_SHOW, 0, 0)
 
     def show_menu(self, title: str, items: list[str], selected: int, hint: str = "",
-                  hints: list | None = None, note: str = "") -> None:
+                  hints: list | None = None, note: str = "", player: bool = False) -> None:
         """Меню (главное по RESET или выбор игры сборника). Пока оно открыто, окно само не прячется.
         hints — подсказки кнопок внизу справа [(слово, значок)], note — строка внизу слева."""
         if self.hwnd:
             self._set_state({"title": title, "subtitle": hint, "items": list(items), "selected": selected,
-                             "hints": hints, "note": note})
+                             "hints": hints, "note": note, "player": player})
             user32.PostMessageW(self.hwnd, WM_SPLASH_SHOW, 1, 0)
 
     def show_page(self, page: dict, pos: str, direction: int = 1) -> None:
@@ -922,6 +1035,10 @@ class Splash:
             self._set_state({"title": "", "subtitle": "", "items": [], "selected": 0, "page": page, "pos": pos,
                              "dir": direction})
             user32.PostMessageW(self.hwnd, WM_SPLASH_SHOW, 1, 0)
+
+    def set_music(self, now_playing) -> None:
+        """now_playing() → что играет (music.Music.now_playing): для карточек плеера и «Сейчас играет»."""
+        self._painter.music = now_playing
 
     def paginate(self, doc: dict) -> list[dict]:
         """Разложить книжку по страницам, измеряя текст тем же шрифтом, каким он будет нарисован."""

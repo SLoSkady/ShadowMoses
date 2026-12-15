@@ -45,7 +45,8 @@ class FakeSplash:
     def show_page(self, page, pos, direction):
         self.pages.append((pos, direction))
 
-    def show_menu(self, title, items, selected, hint="", hints=None, note=""):
+    def show_menu(self, title, items, selected, hint="", hints=None, note="", player=False):
+        self._state = {"title": title, "player": player}
         self.menus.append((title, list(items), selected, note))
 
     def update_items(self, items, note=None):
@@ -129,16 +130,30 @@ class MusicTests(unittest.TestCase):
         self.assertEqual(title_of(Path("03 - Snake_Eater.wav")), "Snake Eater")
         self.assertEqual(self.music().titles(), ["Snake Eater", "Calling To The Night", "Sneaking"])
 
-    def test_playlist_skips_removed_and_saves(self):
+    def test_queue_plays_in_order_and_saves(self):
         m = self.music()
-        m.toggle_removed(1)
         m.play(0)
         self.assertIn(("volume", 0.4), self.mci.log)  # громкость из настроек × уровень музыки
         m.next()
-        self.assertEqual(m.current, 2)                # «Calling…» убран — пропускаем
+        self.assertEqual(m.current, 1)                # без очереди — все подряд
+        self.assertTrue(m.toggle_queue(2))
+        self.assertTrue(m.toggle_queue(0))
         m.next()
-        self.assertEqual(m.current, 0)                # по кругу
-        self.assertEqual(Music(self.folder, self.state, device=FakeMci()).removed, {"Calling_To_The_Night.mp3"})
+        self.assertEqual(m.current, 2)                # дальше — по очереди
+        m.next()
+        self.assertEqual(m.current, 0)
+        m.next()
+        self.assertEqual(m.current, 2)                # очередь по кругу
+        self.assertEqual(m.queue_position(0), 2)
+        again = Music(self.folder, self.state, device=FakeMci())
+        self.assertEqual(again.queue, ["Sneaking.wav", "01 - Snake_Eater.wav"])
+
+    def test_queue_limit(self):
+        from shadowmoses.music import QUEUE_MAX
+        m = self.music()
+        m.queue = [f"x{i}.wav" for i in range(QUEUE_MAX)]
+        self.assertFalse(m.toggle_queue(0))
+        self.assertEqual(len(m.queue), QUEUE_MAX)
 
     def test_pause_and_menu_close_open(self):
         m = self.music()
@@ -148,25 +163,48 @@ class MusicTests(unittest.TestCase):
         m.toggle_pause()
         self.assertTrue(m.playing)
         m.on_menu_close()
-        m.stop()  # фон стихания в тесте не ждём
-        m.on_menu_open()                              # играла — продолжаем со следующего
-        self.assertEqual((m.current, m.playing), (2, True))
-        m.toggle_pause()
+        m._fade_out(m._generation, 0)                 # затухание (в программе — в фоне)
+        self.assertEqual((m.current, m.paused, self.mci.state), (1, True, "paused"))
+        m.on_menu_open()                              # тот же трек с того же места
+        self.assertEqual((m.current, m.playing, self.mci.state), (1, True, "playing"))
+        m.toggle_pause()                              # сами поставили паузу
         m.on_menu_close()
-        m.stop()
-        m.on_menu_open()                              # была на паузе — молчим
-        self.assertIsNone(m.current)
+        m.on_menu_open()
+        self.assertEqual((m.current, m.paused), (1, True))  # так и стоит на паузе
 
-    def test_player_screen(self):
+    def test_menu_reopened_while_fading(self):
+        m = self.music()
+        m.play(0)
+        m.on_menu_close()
+        generation = m._generation
+        m.on_menu_open()                              # открыли, пока стихало
+        m._fade_out(generation, 0)                    # старое затухание ничего не делает
+        self.assertTrue(m.playing)
+
+    def test_after_restart_same_track(self):
+        m = self.music()
+        m.play(2)
+        m.on_menu_close()
+        again = Music(self.folder, self.state, device=FakeMci(), poll=60)
+        again.on_menu_open()
+        self.assertEqual(again.current, 2)
+
+    def test_player_albums_and_queue(self):
         m = self.music()
         splash = FakeSplash()
-        keyboard, sleep = keys([{picker.VK_DOWN}, {picker.VK_RETURN}, {picker.VK_BACK}, {picker.VK_ESCAPE}])
+        V = picker
+        keyboard, sleep = keys([{V.VK_DOWN}, {V.VK_RETURN},                  # альбом «Другое»
+                                {V.VK_DOWN}, {V.VK_RETURN}, {V.VK_BACK},      # играть Calling, в очередь
+                                {V.VK_DOWN}, {V.VK_BACK}, {V.VK_ESCAPE},      # Sneaking в очередь, назад
+                                {V.VK_UP}, {V.VK_RETURN}, {V.VK_BACK},        # «Моя очередь»: убрать первый
+                                {V.VK_ESCAPE}, {V.VK_ESCAPE}])
         self.assertIsNone(picker.player(splash, None, m, keyboard=keyboard, sleep=sleep))
-        self.assertEqual(splash.menus[0][0], "Музыка")
-        # ✕ на втором треке — играет; △ — убран, и сразу играет следующий
-        self.assertIn("Calling To The Night  · играет", splash.updates[0][0])
-        self.assertEqual(splash.updates[-1][0][1], "Calling To The Night  · убран")
-        self.assertEqual(m.current, 2)
+        titles = [t for t, *_ in splash.menus]
+        self.assertEqual(titles, ["Музыка", "Другое", "Музыка", "Моя очередь", "Музыка"])
+        self.assertEqual(splash.menus[0][1], ["Моя очередь  · 0 из 10", "Другое  · 3"])
+        self.assertEqual(m.current, 1)
+        self.assertEqual(m.queue, ["Sneaking.wav"])
+        self.assertTrue(any("Calling To The Night  · в очереди 1  · играет" in items for items, _n in splash.updates))
 
 
 class DocLibraryTests(unittest.TestCase):

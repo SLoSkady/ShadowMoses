@@ -1,8 +1,12 @@
 """Плеер музыки для меню RESET (открывается на R2): треки из папки Music, плейлист, громкость.
 
-Играет только пока открыто меню: меню закрылось — музыка плавно стихает, открылось снова —
-плейлист продолжается со следующего трека (если перед этим музыка играла).
+Играет только пока открыто меню: меню закрылось — музыка плавно стихает и встаёт на паузу,
+открылось снова — тот же трек продолжается с того же места. Если паузу поставили сами,
+после закрытия и открытия меню музыка так и стоит на паузе.
 Звук — через MCI Windows (mciSendString): WAV, MP3, WMA, M4A без сторонних библиотек.
+
+Имя файла «Альбом — Название.wav» даёт подпись альбома; обложка — картинка рядом:
+«Альбом — Название.jpg», иначе «Альбом.jpg», иначе cover.jpg / folder.jpg (JPG или PNG).
 """
 
 from __future__ import annotations
@@ -18,18 +22,42 @@ from typing import Callable
 log = logging.getLogger(__name__)
 
 EXTENSIONS = {".wav", ".mp3", ".wma", ".m4a"}
+QUEUE_MAX = 10
+IMAGES = (".jpg", ".jpeg", ".png")
+ALBUM_SEP = " — "
 ALIAS = "shadowmoses_music"
 MUSIC_LEVEL = 0.8   # музыка чуть тише звуков меню и игр
 FADE = 0.6          # секунды: стихает при закрытии меню
 
 
+def album_of(path: Path) -> str:
+    """Альбом из имени файла «Альбом — Название.wav» (или пусто)."""
+    head, sep, _tail = path.stem.partition(ALBUM_SEP)
+    return head.strip() if sep else ""
+
+
 def title_of(path: Path) -> str:
-    """Название трека из имени файла: «03 - Snake_Eater.wav» → «Snake Eater»."""
-    name = path.stem.replace("_", " ").strip()
+    """Название трека из имени файла: «03 - Snake_Eater.wav» → «Snake Eater», «Игра — Тема.wav» → «Тема»."""
+    name = path.stem
+    if ALBUM_SEP in name:
+        name = name.partition(ALBUM_SEP)[2]
+    name = name.replace("_", " ").strip()
     head, sep, tail = name.partition(" - ")
     if sep and head.strip().isdigit():
         name = tail.strip()
     return name
+
+
+def cover_of(path: Path) -> Path | None:
+    album = album_of(path)
+    for stem in (path.stem, album, "cover", "folder"):
+        if not stem:
+            continue
+        for ext in IMAGES:
+            candidate = path.with_name(stem + ext)
+            if candidate.is_file():
+                return candidate
+    return None
 
 
 class Mci:
@@ -64,6 +92,12 @@ class Mci:
     def mode(self) -> str:
         return self(f"status {ALIAS} mode")
 
+    def length(self) -> float:
+        """Длина трека в секундах (0 — неизвестно)."""
+        self(f"set {ALIAS} time format milliseconds")
+        value = self(f"status {ALIAS} length")
+        return int(value) / 1000 if value.isdigit() else 0.0
+
     def volume(self, level: float) -> None:
         self(f"setaudio {ALIAS} volume to {round(max(0.0, min(1.0, level)) * 1000)}")
 
@@ -81,13 +115,19 @@ class Music:
         self._poll = poll
         self._lock = threading.RLock()
         self.tracks: list[Path] = []
-        self.removed: set[str] = set()
+        self.queue: list[str] = []  # своя очередь: имена файлов
         self.current: int | None = None
         self.playing = False   # дорожка открыта и не на паузе
         self.paused = False
         self._resume_wanted = False  # музыка играла, когда меню закрыли
         self._last: str | None = None
         self._generation = 0  # растёт с каждым новым треком: затухание не тронет уже следующий
+        self._clock = time.monotonic
+        self._started = 0.0      # когда трек начал играть (с поправкой на паузы)
+        self._paused_at = 0.0
+        self._length = 0.0
+        self._held = False       # на паузе, потому что закрыли меню (а не нажали паузу)
+        self._announce = 0.0     # когда показать карточку «Сейчас играет» (новый трек или снова открыли меню)
         self._load_state()
         self.rescan()
         self._stop = threading.Event()
@@ -106,27 +146,48 @@ class Music:
     def titles(self) -> list[str]:
         return [title_of(p) for p in self.tracks]
 
-    def in_playlist(self, index: int) -> bool:
-        return self.tracks[index].name not in self.removed
+    def albums(self) -> list[tuple[str, list[int]]]:
+        """Альбомы по порядку: (название, номера треков). Треки без альбома — в «Другое»."""
+        groups: dict[str, list[int]] = {}
+        for i, path in enumerate(self.tracks):
+            groups.setdefault(album_of(path) or "Другое", []).append(i)
+        return list(groups.items())
 
-    def toggle_removed(self, index: int) -> None:
-        """Убрать трек из плейлиста или вернуть его (файл не трогаем)."""
+    # --- своя очередь (как плейлист в Death Stranding): до QUEUE_MAX треков ---
+
+    def queue_indices(self) -> list[int]:
+        """Номера треков очереди по порядку (файлы, которых больше нет, пропускаются)."""
+        where = {p.name: i for i, p in enumerate(self.tracks)}
+        return [where[name] for name in self.queue if name in where]
+
+    def queue_position(self, index: int) -> int | None:
+        """Место трека в очереди (1, 2, …) или None."""
+        name = self.tracks[index].name
+        return self.queue.index(name) + 1 if name in self.queue else None
+
+    def toggle_queue(self, index: int) -> bool:
+        """Добавить трек в очередь или убрать из неё. False — очередь уже полная."""
         with self._lock:
             name = self.tracks[index].name
-            if name in self.removed:
-                self.removed.discard(name)
+            if name in self.queue:
+                self.queue.remove(name)
+            elif len(self.queue) >= QUEUE_MAX:
+                return False
             else:
-                self.removed.add(name)
+                self.queue.append(name)
             self._save_state()
+            return True
 
     def _next_index(self, after: int | None) -> int | None:
-        n = len(self.tracks)
-        start = -1 if after is None else after
-        for k in range(1, n + 1):
-            i = (start + k) % n
-            if self.in_playlist(i):
-                return i
-        return None
+        """Следующий трек: по очереди, если она есть (по кругу), иначе все подряд."""
+        queue = self.queue_indices()
+        if queue:
+            if after in queue:
+                return queue[(queue.index(after) + 1) % len(queue)]
+            return queue[0]
+        if not self.tracks:
+            return None
+        return 0 if after is None else (after + 1) % len(self.tracks)
 
     # --- воспроизведение ----------------------------------------------------
 
@@ -141,6 +202,9 @@ class Music:
             self._mci.play()
             self.current, self.playing, self.paused = index, True, False
             self._generation += 1
+            self._length = self._mci.length() if hasattr(self._mci, "length") else 0.0
+            self._started = self._announce = self._clock()
+            self._held = False
             self._last = self.tracks[index].name
             self._save_state()
             log.info("Музыка: %s", title_of(self.tracks[index]))
@@ -157,14 +221,20 @@ class Music:
 
     def toggle_pause(self) -> None:
         with self._lock:
+            self._generation += 1  # остановить затухание, если оно идёт
+            self._held = False
             if self.current is None:
                 self.next()
             elif self.paused:
+                self._mci.volume(self._volume() * MUSIC_LEVEL)
                 self._mci.resume()
                 self.playing, self.paused = True, False
+                self._started += self._clock() - self._paused_at
             elif self.playing:
                 self._mci.pause()
                 self.playing, self.paused = False, True
+                self._paused_at = self._clock()
+                self._mci.volume(self._volume() * MUSIC_LEVEL)  # если пауза пришлась на затухание
 
     def stop(self) -> None:
         with self._lock:
@@ -174,7 +244,7 @@ class Music:
             self._generation += 1
 
     def _fade_out(self, generation: int, fade: float) -> None:
-        """Плавно убавить и остановить — если за это время не включили другой трек."""
+        """Плавно убавить и поставить на паузу — если за это время ничего не нажали и меню не открыли."""
         start = self._volume() * MUSIC_LEVEL
         steps = 12
         for k in range(steps - 1, -1, -1):
@@ -184,13 +254,29 @@ class Music:
                     return
                 self._mci.volume(start * k / steps)
         with self._lock:
-            if self._generation == generation:
-                self.stop()
+            if self._generation == generation and self.playing:
+                self._mci.pause()
+                self.playing, self.paused, self._held = False, True, True
+                self._paused_at = self._clock()
 
     def apply_volume(self) -> None:
         with self._lock:
             if self.current is not None:
                 self._mci.volume(self._volume() * MUSIC_LEVEL)
+
+    def now_playing(self) -> dict | None:
+        """Для карточки «Сейчас играет»: название, альбом, обложка, прогресс."""
+        with self._lock:
+            if self.current is None:
+                return None
+            track = self.tracks[self.current]
+            now = self._paused_at if self.paused else self._clock()
+            elapsed = max(0.0, now - self._started)
+            if self._length:
+                elapsed = min(elapsed, self._length)
+            return {"title": title_of(track), "album": album_of(track), "cover": cover_of(track),
+                    "elapsed": elapsed, "length": self._length, "paused": self.paused,
+                    "announce": self._announce}
 
     def label(self) -> str:
         if self.current is None:
@@ -201,12 +287,24 @@ class Music:
     # --- меню открылось / закрылось ------------------------------------------
 
     def on_menu_open(self) -> None:
-        """Музыка играла в прошлый раз — продолжить со следующего трека."""
+        """Меню открыли: продолжить трек, который стих при закрытии меню (с того же места)."""
         with self._lock:
-            if self._resume_wanted and self.current is None:
+            self._generation += 1  # затухание ещё идёт — отменяем
+            normal = self._volume() * MUSIC_LEVEL
+            if self.current is not None:
+                if self.playing:                       # не успело стихнуть
+                    self._mci.volume(normal)
+                elif self.paused and self._held:       # стихло при закрытии меню
+                    self._mci.volume(normal)
+                    self._mci.resume()
+                    self.playing, self.paused, self._held = True, False, False
+                    self._started += self._clock() - self._paused_at
+                    self._announce = self._clock()
+                return                                 # пауза, которую поставили сами, — остаётся
+            if self._resume_wanted:                    # программу перезапускали — тот же трек сначала
                 self.rescan()
                 last = next((i for i, p in enumerate(self.tracks) if p.name == self._last), None)
-                i = self._next_index(last)
+                i = last if last is not None else self._next_index(last)
                 if i is not None:
                     self.play(i)
 
@@ -214,12 +312,10 @@ class Music:
         with self._lock:
             self._resume_wanted = self.playing
             self._save_state()
-            if self.current is not None and self.playing:
+            if self.playing:
                 # стихает в фоне: закрытие меню (и запуск игры) не ждёт
                 threading.Thread(target=self._fade_out, args=(self._generation, FADE), name="music-fade",
                                  daemon=True).start()
-            elif self.current is not None:
-                self.stop()
 
     # --- следим, когда трек доиграл -----------------------------------------
 
@@ -245,7 +341,7 @@ class Music:
             return
         try:
             raw = json.loads(self.state_file.read_text(encoding="utf-8"))
-            self.removed = set(raw.get("removed", []))
+            self.queue = [str(n) for n in raw.get("queue", [])][:QUEUE_MAX]
             self._resume_wanted = bool(raw.get("on", False))
             self._last = raw.get("last")
         except (OSError, ValueError, AttributeError) as e:
@@ -255,7 +351,7 @@ class Music:
         if self.state_file is None:
             return
         try:
-            self.state_file.write_text(json.dumps({"removed": sorted(self.removed), "on": self._resume_wanted,
+            self.state_file.write_text(json.dumps({"queue": self.queue, "on": self._resume_wanted,
                                                    "last": self._last}, ensure_ascii=False, indent=2),
                                        encoding="utf-8")
         except OSError as e:
