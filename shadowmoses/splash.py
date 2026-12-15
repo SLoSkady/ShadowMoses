@@ -33,6 +33,7 @@ from ctypes import wintypes as wt
 from pathlib import Path
 
 from . import APP_NAME, gdip, reader, winapi
+from .inputblock import BLOCK
 from .gdip import argb
 from .tray import WNDCLASSW
 
@@ -48,6 +49,9 @@ except OSError:  # pragma: no cover
 WS_POPUP = 0x80000000
 WS_EX_TOPMOST = 0x00000008
 WS_EX_TRANSPARENT = 0x00000020
+GWL_EXSTYLE = -20
+WM_SETCURSOR, WM_MOUSEACTIVATE = 0x0020, 0x0021
+MA_NOACTIVATEANDEAT = 4
 WS_EX_TOOLWINDOW = 0x00000080
 WS_EX_LAYERED = 0x00080000
 WS_EX_NOACTIVATE = 0x08000000
@@ -95,6 +99,8 @@ INSERT_DISC = "Вставьте диск, чтобы начать игру"
 MENU_HINTS = [("назад", "circle"), ("выбрать", "cross")]
 PAGE_HINTS = [("назад", "circle"), ("листать", "lr")]
 PILLS = {"r2": ("R2", 34), "l1r1": ("L1  R1", 60)}
+SEEK_LABEL = 1.2   # сколько секунд видно «+10 с» после перемотки
+SEEK_FLASH = 0.45  # бегунок вспыхивает
 TOAST_TIME = 6.0                                # секунд висит карточка «Сейчас играет»
 PAGE_TEXT = 21                                  # размер текста книжки (в единицах 1280 × 720)
 PAGE_TEXT_COLOR = argb(235, 232, 240, 255)
@@ -665,11 +671,17 @@ class Painter:
         seconds = max(0, int(seconds))
         return f"{seconds // 60}:{seconds % 60:02d}"
 
-    def _progress(self, g, a, x, y, w, h, info) -> None:
+    def _progress(self, g, a, x, y, w, h, info, knob: float = 0.0, pulse: float = 0.0) -> None:
+        """Полоса прогресса; knob — радиус бегунка (0 — без него), pulse 0…1 — бегунок вспыхивает при перемотке."""
         part = info["elapsed"] / info["length"] if info.get("length") else 0.0
         g.rounded(x, y, w, h, h / 2, fill=a(argb(60, 220, 230, 255)))
         if part > 0:
             g.rounded(x, y, max(h, w * part), h, h / 2, fill=a(TEXT))
+        if knob:
+            cx, cy = x + w * min(1.0, part), y + h / 2
+            if pulse > 0:
+                g.ellipse(a(_mul_alpha(argb(110, 170, 205, 255), pulse)), cx, cy, knob * (1.6 + 0.9 * (1 - pulse)))
+            g.ellipse(a(TEXT), cx, cy, knob * (1 + 0.35 * pulse))
 
     def _player_card(self, g, s, info, alpha, dx) -> None:
         """Справа в плеере: большая обложка, название, альбом, прогресс и время."""
@@ -690,8 +702,18 @@ class Painter:
         ty = y + size + 18 * s
         g.text(info["title"], self._fit(g, info["title"], SEMILIGHT, 30 * s, w), a(TEXT), x, ty, w, 40 * s)
         g.text(info.get("album", ""), g.font(LIGHT, 22 * s), a(HINT_COLOR), x, ty + 40 * s, w, 30 * s)
-        self._progress(g, a, x, ty + 84 * s, w, max(3.0, 5 * s), info)
+        now = time.monotonic()
+        since = now - info.get("seek_at", 0.0)
+        pulse = max(0.0, 1 - since / SEEK_FLASH) if info.get("seek_total") else 0.0
+        self._progress(g, a, x, ty + 84 * s, w, max(3.0, 5 * s), info, knob=6 * s, pulse=pulse)
         small = g.font(LIGHT, 19 * s)
+        shown = since < SEEK_LABEL and info.get("seek_total")
+        if shown:  # «+10 с» / «−30 с» над бегунком, гаснет через секунду
+            total = round(info["seek_total"])
+            label = f"{'+' if total >= 0 else '−'}{abs(total)} с"
+            k = 1 - ease((since - (SEEK_LABEL - 0.35)) / 0.35)
+            g.text(label, g.font(SEMILIGHT, 21 * s), a(_mul_alpha(TEXT, k)), x + w / 2 - 60 * s, ty + 93 * s,
+                   120 * s, 30 * s, gdip.ALIGN_CENTER)  # между «прошло» и «всего»
         g.text(self._clock_text(info["elapsed"]), small, a(HINT_COLOR), x, ty + 94 * s, 120 * s, 28 * s)
         if info.get("length"):
             g.text(self._clock_text(info["length"]), small, a(HINT_COLOR), x + w - 120 * s, ty + 94 * s, 120 * s,
@@ -1013,6 +1035,7 @@ class Splash:
         self._intro_end = 0.0
         self._intro_hiding = False
         self._intro_then = None
+        self._blocking = False  # мышь и клавиатура сейчас перехватываются
         self.volume = 1.0   # громкость звуков меню — та же, что у игр (0…1)
         self._sounds: dict = {}
         self._painter = Painter(self.theme)
@@ -1081,6 +1104,19 @@ class Splash:
             winmm.PlaySoundW(ctypes.addressof(sound), None, SND_ASYNC | SND_NODEFAULT | SND_MEMORY)
         user32.PostMessageW(self.hwnd, WM_SPLASH_SHOW, 1, 0)
         return True
+
+    def _block_input(self, on: bool) -> None:
+        """Меню, книжка, заставка: мышь и клавиатура не уходят в окна под ними. Загрузка игры — пропускает."""
+        if on == self._blocking:
+            return
+        self._blocking = on
+        style = user32.GetWindowLongW(self.hwnd, GWL_EXSTYLE)
+        style = style & ~WS_EX_TRANSPARENT if on else style | WS_EX_TRANSPARENT
+        user32.SetWindowLongW(self.hwnd, GWL_EXSTYLE, style)
+        if on:
+            BLOCK.start()
+        else:
+            BLOCK.stop()
 
     def _stop_intro(self) -> None:
         with self._lock:
@@ -1222,10 +1258,14 @@ class Splash:
                     user32.SetTimer(hwnd, TIMER_AUTOHIDE, self._autohide_ms, None)
                 with self._lock:
                     self._fading_out_at = None
-                    if self._visible:
-                        return 0
+                    visible = self._visible
+                if visible:
+                    self._block_input(bool(wparam))  # меню ↔ загрузка игры в уже открытом окне
+                    return 0
+                with self._lock:
                     self._visible = True
                     self._shown_at = time.monotonic()
+                self._block_input(bool(wparam))
                 width, height = user32.GetSystemMetrics(SM_CXSCREEN), user32.GetSystemMetrics(SM_CYSCREEN)
                 self._size = (width, height)
                 self._decoder.activate(True, self._size)
@@ -1249,6 +1289,7 @@ class Splash:
                         screen.close()
                     self._screens = self._screens[-1:]
                 user32.ShowWindow(hwnd, SW_HIDE)
+                self._block_input(False)
                 self._decoder.activate(False)
                 with self._lock:
                     intro, self._intro = self._intro, None
@@ -1257,6 +1298,11 @@ class Splash:
                 return 0
             if msg == WM_ERASEBKGND:
                 return 1  # фон рисует поток отрисовки — без мигания
+            if msg == WM_MOUSEACTIVATE:
+                return MA_NOACTIVATEANDEAT  # клик по меню не активирует окно и никуда не уходит
+            if msg == WM_SETCURSOR:
+                user32.SetCursor(None)  # над меню курсора нет — как на консоли
+                return 1
             if msg == WM_PAINT:
                 ps = PAINTSTRUCT()
                 user32.BeginPaint(hwnd, ctypes.byref(ps))

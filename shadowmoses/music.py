@@ -26,6 +26,7 @@ log = logging.getLogger(__name__)
 EXTENSIONS = {".wav", ".mp3", ".wma", ".m4a"}
 QUEUE_MAX = 10
 SEEK_STEP = 10.0      # ←/→ в плеере — перемотка на столько секунд
+SEEK_SHOW = 1.2       # столько секунд на карточке видно «+10 с»; перемотка подряд в это время — суммируется
 RESTART_WINDOW = 3.0  # L1 в первые секунды трека — предыдущий трек, позже — этот трек сначала
 HISTORY = 50
 RECENT = 20  # случайный трек не повторяет столько последних
@@ -141,6 +142,8 @@ class Music:
         self.repeat_one = False   # повторять текущий трек
         self._history: list[int] = []  # что играло, по порядку — для «предыдущего»
         self._resume_from: float | None = None  # перемотали на паузе — продолжить с этого места
+        self._seek_at = 0.0       # когда последний раз перематывали (для «+10 с» на карточке)
+        self._seek_total = 0.0    # сколько намотали подряд
         self.current: int | None = None
         self.playing = False   # дорожка открыта и не на паузе
         self.paused = False
@@ -258,6 +261,7 @@ class Music:
                 else:
                     self.next()
                     return
+            moved = target - elapsed
             if self.paused:
                 self._mci.seek(target)
                 self._resume_from = target
@@ -265,6 +269,9 @@ class Music:
                 self._mci.play_from(target)
             self._started = now - target
             self._generation += 1
+            clock = self._clock()
+            self._seek_total = (self._seek_total if clock - self._seek_at < SEEK_SHOW else 0.0) + moved
+            self._seek_at = clock
 
     def previous(self) -> None:
         """Как на плеере: если трек играет дольше пары секунд — сначала; иначе — предыдущий."""
@@ -397,7 +404,8 @@ class Music:
                 elapsed = min(elapsed, self._length)
             return {"title": title_of(track), "album": album_of(track), "cover": cover_of(track),
                     "elapsed": elapsed, "length": self._length, "paused": self.paused,
-                    "announce": self._announce, "shuffle": self.shuffle, "repeat_one": self.repeat_one}
+                    "announce": self._announce, "shuffle": self.shuffle, "repeat_one": self.repeat_one,
+                    "seek_at": self._seek_at, "seek_total": self._seek_total}
 
     def label(self) -> str:
         if self.current is None:

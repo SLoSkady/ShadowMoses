@@ -13,6 +13,8 @@ import threading
 import time
 from typing import Callable
 
+from .inputblock import BLOCK
+
 log = logging.getLogger(__name__)
 
 DPAD_UP, DPAD_DOWN, DPAD_LEFT, DPAD_RIGHT = 0x0001, 0x0002, 0x0004, 0x0008
@@ -74,6 +76,8 @@ def read_controls(xinput, keyboard: Callable[[int], bool]) -> set[str]:
 
 
 def _keyboard(vk: int) -> bool:
+    if BLOCK.active:  # меню перехватывает клавиатуру — зажатые клавиши знает только перехват
+        return BLOCK.is_down(vk)
     return bool(ctypes.windll.user32.GetAsyncKeyState(vk) & 0x8000)
 
 
