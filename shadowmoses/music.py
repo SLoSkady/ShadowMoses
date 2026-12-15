@@ -14,7 +14,9 @@ from __future__ import annotations
 import ctypes
 import json
 import logging
+import random
 import threading
+from collections import deque
 import time
 from pathlib import Path
 from typing import Callable
@@ -23,6 +25,7 @@ log = logging.getLogger(__name__)
 
 EXTENSIONS = {".wav", ".mp3", ".wma", ".m4a"}
 QUEUE_MAX = 10
+RECENT = 20  # случайный трек не повторяет столько последних
 IMAGES = (".jpg", ".jpeg", ".png")
 ALBUM_SEP = " — "
 ALIAS = "shadowmoses_music"
@@ -116,6 +119,9 @@ class Music:
         self._lock = threading.RLock()
         self.tracks: list[Path] = []
         self.queue: list[str] = []  # своя очередь: имена файлов
+        self._queue_done = False    # очередь доиграла — дальше случайные треки
+        self._recent: deque = deque(maxlen=RECENT)
+        self._rng = random.Random()
         self.current: int | None = None
         self.playing = False   # дорожка открыта и не на паузе
         self.paused = False
@@ -175,23 +181,40 @@ class Music:
                 return False
             else:
                 self.queue.append(name)
+            self._queue_done = False
             self._save_state()
             return True
 
     def _next_index(self, after: int | None) -> int | None:
-        """Следующий трек: по очереди, если она есть (по кругу), иначе все подряд."""
+        """Следующий трек: сначала своя очередь по порядку, когда она доиграла (или её нет) — случайный."""
         queue = self.queue_indices()
-        if queue:
-            if after in queue:
-                return queue[(queue.index(after) + 1) % len(queue)]
-            return queue[0]
+        if queue and not self._queue_done:
+            if after not in queue:
+                return queue[0]
+            pos = queue.index(after)
+            if pos + 1 < len(queue):
+                return queue[pos + 1]
+            self._queue_done = True  # очередь доиграла — дальше случайные
+        return self._random_index(after)
+
+    def _random_index(self, after: int | None) -> int | None:
+        """Случайный трек, но не тот же и не из недавно сыгранных."""
         if not self.tracks:
             return None
-        return 0 if after is None else (after + 1) % len(self.tracks)
+        names = [p.name for p in self.tracks]
+        fresh = [i for i, n in enumerate(names) if i != after and n not in self._recent]
+        others = [i for i in range(len(names)) if i != after]
+        return self._rng.choice(fresh or others or [0])
 
     # --- воспроизведение ----------------------------------------------------
 
     def play(self, index: int) -> bool:
+        """Включить трек (выбрали в плеере): очередь после него играет заново."""
+        with self._lock:
+            self._queue_done = False
+            return self._play(index)
+
+    def _play(self, index: int) -> bool:
         with self._lock:
             if not (0 <= index < len(self.tracks)):
                 return False
@@ -206,6 +229,7 @@ class Music:
             self._started = self._announce = self._clock()
             self._held = False
             self._last = self.tracks[index].name
+            self._recent.append(self._last)
             self._save_state()
             log.info("Музыка: %s", title_of(self.tracks[index]))
             self._ensure_thread()
@@ -217,7 +241,7 @@ class Music:
             if i is None:
                 self.stop()
             else:
-                self.play(i)
+                self._play(i)
 
     def toggle_pause(self) -> None:
         with self._lock:

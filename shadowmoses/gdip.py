@@ -20,6 +20,8 @@ SMOOTHING_ANTIALIAS = 4
 TEXT_ANTIALIAS_GRIDFIT = 3
 INTERPOLATION_BILINEAR = 3
 INTERPOLATION_NEAREST = 5
+INTERPOLATION_HQ_BICUBIC = 7
+PIXEL_OFFSET_HALF = 4
 UNIT_PIXEL = 2
 ALIGN_NEAR, ALIGN_CENTER, ALIGN_FAR = 0, 1, 2
 STRING_NOWRAP = 0x1000
@@ -136,12 +138,16 @@ class Graphics:
             gdiplus.GdipDisposeImageAttributes(attr)
 
     def image(self, image: "Image", x: int, y: int, w: int, h: int, fast: bool = False) -> None:
-        """fast — без сглаживания при растяжении: в разы быстрее, для мягкого фона разницы не видно."""
-        if fast:
-            gdiplus.GdipSetInterpolationMode(self.g, INTERPOLATION_NEAREST)
+        """fast — без сглаживания при растяжении: в разы быстрее, для мягкого фона разницы не видно.
+        Иначе — бикубическое сглаживание: при сильном уменьшении (логотип, обложки) края не «лесенкой»."""
+        mode = INTERPOLATION_NEAREST if fast else INTERPOLATION_HQ_BICUBIC
+        gdiplus.GdipSetInterpolationMode(self.g, mode)
+        if not fast:
+            gdiplus.GdipSetPixelOffsetMode(self.g, PIXEL_OFFSET_HALF)
         gdiplus.GdipDrawImageRectI(self.g, image.handle, x, y, w, h)
-        if fast:
-            gdiplus.GdipSetInterpolationMode(self.g, INTERPOLATION_BILINEAR)
+        gdiplus.GdipSetInterpolationMode(self.g, INTERPOLATION_BILINEAR)
+        if not fast:
+            gdiplus.GdipSetPixelOffsetMode(self.g, 0)
 
     # --- фигуры -------------------------------------------------------------
 

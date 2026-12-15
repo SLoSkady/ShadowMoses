@@ -130,23 +130,31 @@ class MusicTests(unittest.TestCase):
         self.assertEqual(title_of(Path("03 - Snake_Eater.wav")), "Snake Eater")
         self.assertEqual(self.music().titles(), ["Snake Eater", "Calling To The Night", "Sneaking"])
 
-    def test_queue_plays_in_order_and_saves(self):
+    def test_queue_then_random_and_saves(self):
         m = self.music()
         m.play(0)
         self.assertIn(("volume", 0.4), self.mci.log)  # громкость из настроек × уровень музыки
         m.next()
-        self.assertEqual(m.current, 1)                # без очереди — все подряд
+        self.assertNotEqual(m.current, 0)             # без очереди — случайный, но не тот же
         self.assertTrue(m.toggle_queue(2))
         self.assertTrue(m.toggle_queue(0))
+        m.play(1)
         m.next()
-        self.assertEqual(m.current, 2)                # дальше — по очереди
+        self.assertEqual(m.current, 2)                # дальше — своя очередь по порядку
         m.next()
         self.assertEqual(m.current, 0)
         m.next()
-        self.assertEqual(m.current, 2)                # очередь по кругу
+        self.assertNotEqual(m.current, 0)             # очередь доиграла — случайный
         self.assertEqual(m.queue_position(0), 2)
         again = Music(self.folder, self.state, device=FakeMci())
         self.assertEqual(again.queue, ["Sneaking.wav", "01 - Snake_Eater.wav"])
+
+    def test_random_avoids_recent(self):
+        m = self.music()
+        for i in (0, 1):
+            m.play(i)
+        m.next()
+        self.assertEqual(m.current, 2)                # 0 и 1 играли недавно
 
     def test_queue_limit(self):
         from shadowmoses.music import QUEUE_MAX
