@@ -8,8 +8,9 @@ class ShouldBlockTests(unittest.TestCase):
         self.assertTrue(ib.should_block(0x0D, 0))                    # Enter — в меню, не в окно под ним
         self.assertFalse(ib.should_block(ib.VK_F23, 0))              # RESET — горячая клавиша программы
         self.assertFalse(ib.should_block(0x7D, ib.LLKHF_INJECTED))   # F14 от самой программы
-        self.assertFalse(ib.should_block(0x09, ib.LLKHF_ALTDOWN))    # Alt+Tab
-        self.assertFalse(ib.should_block(ib.VK_LWIN, 0))             # клавиша Windows
+        self.assertTrue(ib.should_block(0x09, ib.LLKHF_ALTDOWN))     # Alt+Tab — в меню не работает
+        self.assertTrue(ib.should_block(0x73, ib.LLKHF_ALTDOWN))     # Alt+F4 — не закроет игру под меню
+        self.assertTrue(ib.should_block(ib.VK_LWIN, 0))              # клавиша Windows
 
     def test_start_stop(self):
         block = ib.KeyboardBlock()
