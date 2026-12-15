@@ -78,7 +78,7 @@ INTRO_FPS = 30         # кадров заставки при включении
 FADE_IN = 0.30         # секунды: окно проявляется
 FADE_OUT = 0.25        # окно гаснет
 CROSSFADE = 0.50       # смена экрана (меню → подменю, меню → загрузка)
-SLIDE = 28             # на сколько точек (экрана 1280×720) новый экран выезжает справа
+SLIDE = 16             # на сколько точек (экрана 1280×720) новый экран выезжает справа (меньше — спокойнее)
 SELECT_SPEED = 13.0    # как быстро рамка выбора догоняет пункт (больше — быстрее)
 
 # Цвета (ARGB)
@@ -229,6 +229,11 @@ user32.SetTimer.restype = ctypes.c_size_t
 user32.KillTimer.argtypes = [wt.HWND, ctypes.c_size_t]
 user32.KillTimer.restype = wt.BOOL
 user32.PostMessageW.argtypes = [wt.HWND, wt.UINT, wt.WPARAM, wt.LPARAM]
+HALFTONE = 4
+gdi32.StretchBlt.argtypes = [wt.HDC, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int, wt.HDC,
+                             ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int, wt.DWORD]
+gdi32.SetStretchBltMode.argtypes = [wt.HDC, ctypes.c_int]
+gdi32.SetBrushOrgEx.argtypes = [wt.HDC, ctypes.c_int, ctypes.c_int, ctypes.c_void_p]
 gdi32.CreateCompatibleDC.argtypes = [wt.HDC]
 gdi32.CreateCompatibleDC.restype = wt.HDC
 gdi32.CreateCompatibleBitmap.argtypes = [wt.HDC, ctypes.c_int, ctypes.c_int]
@@ -355,6 +360,7 @@ class FrameDecoder:
         self._active = False
         self._stop = False
         self._threads: list[threading.Thread] = []
+        self._local = threading.local()
 
     def index(self, now: float) -> int:
         return int((now - self.started) * self.fps) % len(self.frames)
@@ -460,6 +466,15 @@ class FrameDecoder:
             self._working[target] = slot
             return target, slot
 
+    def _raw_buffer(self, w: int, h: int) -> "DibImage":
+        """Кадр в исходном размере — свой у каждого потока распаковки."""
+        raw = getattr(self._local, "raw", None)
+        if raw is None or raw.size() != (w, h):
+            if raw is not None:
+                raw.close()
+            raw = self._local.raw = DibImage(w, h)
+        return raw
+
     def _decode_one(self, size: tuple[int, int]) -> bool:
         claim = self._claim(size)
         if claim is None:
@@ -474,9 +489,21 @@ class FrameDecoder:
                 w, h = size
                 k = max(w / iw, h / ih)  # «заполнить» экран без полос, лишнее уходит за края
                 dw, dh = round(iw * k), round(ih * k)
-                with gdip.Graphics.on_image(self._slots[slot].gp) as g:
-                    g.copy_mode(True)
-                    g.image(source, (w - dw) // 2, (h - dh) // 2, dw, dh, fast=(dw, dh) != (iw, ih))
+                if (dw, dh) == (iw, ih):
+                    with gdip.Graphics.on_image(self._slots[slot].gp) as g:
+                        g.copy_mode(True)
+                        g.image(source, (w - dw) // 2, (h - dh) // 2, dw, dh, fast=True)  # 1:1 — просто копия
+                else:
+                    # экран другого размера (у дяди ультраширокий): растягиваем со сглаживанием через GDI —
+                    # без него рёбра кубиков дрожат, а сглаживание GDI+ втрое медленнее
+                    raw = self._raw_buffer(iw, ih)
+                    with gdip.Graphics.on_image(raw.gp) as g:
+                        g.copy_mode(True)
+                        g.image(source, 0, 0, iw, ih, fast=True)
+                    dc = self._slots[slot].dc
+                    gdi32.SetStretchBltMode(dc, HALFTONE)
+                    gdi32.SetBrushOrgEx(dc, 0, 0, None)
+                    gdi32.StretchBlt(dc, (w - dw) // 2, (h - dh) // 2, dw, dh, raw.dc, 0, 0, iw, ih, SRCCOPY)
             finally:
                 source.close()
             with self._lock:
@@ -636,13 +663,12 @@ class Painter:
         in_player = [(alpha, dx) for screen, alpha, dx in plan if screen.state.get("player")]
         for alpha, dx in in_player:
             self._player_card(g, s, info, alpha, dx)
-        shown = sum(alpha for alpha, _dx in in_player)
+        shown = min(1.0, sum(alpha for alpha, _dx in in_player))
         t = now - info.get("announce", 0.0)
-        if shown < 0.5 and 0 <= t < TOAST_TIME:
-            come = ease_out(t / 0.7)
-            leave = ease((t - (TOAST_TIME - 0.6)) / 0.6)
-            k = come * (1 - leave)
-            self._toast(g, width, s, info, k * (1 - shown * 2))
+        if 0 <= t < TOAST_TIME:
+            # выезд и отъезд — только по времени; открыли плеер — плашка гаснет на месте, а не дёргается вбок
+            slide = ease_out(t / 0.7) * (1 - ease((t - (TOAST_TIME - 0.6)) / 0.6))
+            self._toast(g, width, s, info, slide, slide * (1 - shown))
 
     def _cover(self, path, size: int):
         key = (str(path), size)
@@ -725,13 +751,13 @@ class Painter:
             g.text(f"Повтор трека: {'вкл' if info['repeat_one'] else 'выкл'}  · L2", small,
                    on(info["repeat_one"]), x, ty + 154 * s, w, 26 * s)
 
-    def _toast(self, g, width, s, info, k) -> None:
+    def _toast(self, g, width, s, info, slide, k) -> None:
         """«Сейчас играет»: выезжает справа сверху, как плеер в Death Stranding 2, и уезжает обратно."""
         if k <= 0.01:
             return
         a = lambda color: _mul_alpha(color, k)  # noqa: E731
         w, h = 400 * s, 100 * s
-        x = width - (w + 40 * s) * k  # выезжает из-за правого края
+        x = round(width - (w + 40 * s) * slide)  # выезжает из-за правого края (целые точки — без дрожи)
         y = 40 * s
         g.rounded(x, y, w, h, 12 * s, fill=a(PANEL_FILL), outline=a(PANEL_LINE), width=max(1.0, 1.5 * s))
         size = round(76 * s)
