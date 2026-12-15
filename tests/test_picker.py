@@ -1,8 +1,8 @@
-import unittest
+﻿import unittest
 from pathlib import Path
 
 from shadowmoses import picker
-from shadowmoses.console import Console, DiscInserted
+from shadowmoses.console import Console, DiscInserted, OpenHome
 from shadowmoses.library import Library, LibraryError
 
 
@@ -44,9 +44,11 @@ class FakeEmulator:
 
     def __init__(self):
         self.launched = []
+        self.discs = []
 
     def launch(self, game, disc, **kwargs):
         self.launched.append(game.id)
+        self.discs.append(disc.number)
         return None  # как ПК-игра: следить не нужно
 
 
@@ -114,6 +116,139 @@ class MenuTests(unittest.TestCase):
                                sleep=sleep)
         self.assertEqual(result, 1)
         self.assertEqual((Splash.shown, Splash.hidden), (1, 1))
+
+
+def library_with_bonus():
+    return Library.from_dict({
+        "games": [
+            {"id": "mgs3", "title": "MGS3", "platform": "ps2", "discs": [{"label": "MGS3", "image": "a.iso"}]},
+            {"id": "ds", "title": "Dark Souls", "platform": "pc", "command": "Games/PC/DS/ds.exe"},
+            {"id": "ico", "title": "ICO", "platform": "ps2", "image": "ico.iso"},
+            {"id": "mgs3s", "title": "MGS3 Subsistence", "platform": "ps2",
+             "discs": [{"image": "1.iso", "title": "Игра"}, {"image": "2.iso"}]},
+        ],
+        "bonus": ["ds", "ico", "mgs3s"],
+    }, Path("C:/ssd"))
+
+
+class BonusLibraryTests(unittest.TestCase):
+    def test_bonus_games_have_no_disc_label(self):
+        lib = library_with_bonus()
+        self.assertEqual([g.id for g in lib.bonus], ["ds", "ico", "mgs3s"])
+        self.assertFalse(lib.knows(""))
+        self.assertEqual(lib.game("ico").discs[0].image, Path("C:/ssd/ico.iso"))
+        self.assertIsNone(lib.game("ds").discs[0].image)
+
+    def test_unknown_bonus_game_is_an_error(self):
+        with self.assertRaises(LibraryError):
+            Library.from_dict({"games": [], "bonus": ["nope"]}, Path("C:/ssd"))
+
+    def test_disc_game_still_needs_label(self):
+        with self.assertRaises(LibraryError):
+            Library.from_dict({"games": [{"id": "x", "platform": "ps2", "discs": [{"image": "a.iso"}]}]},
+                              Path("C:/ssd"))
+
+
+class HomeMenuTests(unittest.TestCase):
+    def make(self, answers, drive=None, bios=True):
+        emus = FakeEmulators()
+        asked = []
+        answers = iter(answers)
+
+        def menu(title, items):
+            asked.append((title, items))
+            return next(answers)
+
+        hidden = []
+        console = Console(library_with_bonus(), emus, menu=menu, has_ps2_bios=lambda: bios,
+                          discs_in_drives=lambda: [drive] if drive else [], hide_menu=lambda: hidden.append(1))
+        return console, emus, asked, hidden
+
+    def test_items_depend_on_drive_bonus_and_bios(self):
+        console, *_ = self.make([], drive=("G:", "MGS3"))
+        self.assertEqual([text for _c, text in console.home_items()],
+                         ["Играть: MGS3", "Бонус", "Системное меню PS2", "Закрыть меню"])
+        console, *_ = self.make([], bios=False)
+        self.assertEqual([text for _c, text in console.home_items()], ["Бонус", "Закрыть меню"])
+
+    def test_empty_bonus_shows_placeholder_and_goes_back(self):
+        emus = FakeEmulators()
+        asked, answers = [], iter([0, 0, None])
+        console = Console(Library.from_dict({"games": []}, Path("C:/ssd")), emus,
+                          menu=lambda title, items: asked.append((title, items)) or next(answers))
+        self.assertEqual([text for _c, text in console.home_items()], ["Бонус", "Закрыть меню"])
+        console.handle(OpenHome("RESET"))
+        from shadowmoses.console import BONUS_EMPTY
+        self.assertEqual(asked, [("", ["Бонус", "Закрыть меню"]), ("Бонус", [BONUS_EMPTY]),
+                                 ("", ["Бонус", "Закрыть меню"])])
+        self.assertEqual(emus.emu.launched, [])
+
+    def test_bonus_game_is_launched(self):
+        console, emus, asked, hidden = self.make([0, 1])
+        console.handle(OpenHome("RESET"))
+        self.assertEqual(asked[1], ("Бонус", ["Dark Souls", "ICO", "MGS3 Subsistence"]))
+        self.assertEqual(emus.emu.launched, ["ico"])
+        self.assertEqual(hidden, [1])
+
+    def test_multi_disc_bonus_game_asks_for_disc(self):
+        console, emus, asked, _ = self.make([0, 2, None, 2, 1])
+        console.handle(OpenHome("RESET"))
+        self.assertEqual(asked[2], ("MGS3 Subsistence", ["Игра", "Диск 2"]))
+        self.assertEqual([title for title, _i in asked], ["", "Бонус", "MGS3 Subsistence", "Бонус",
+                                                           "MGS3 Subsistence"])
+        self.assertEqual(emus.emu.launched, ["mgs3s"])
+        self.assertEqual(emus.emu.discs, [2])
+
+    def test_unlabeled_disc_outside_bonus_is_an_error(self):
+        with self.assertRaises(LibraryError):
+            Library.from_dict({"games": [{"id": "x", "platform": "ps2",
+                                          "discs": [{"image": "1.iso"}, {"image": "2.iso"}]}]}, Path("C:/ssd"))
+
+    def test_back_from_bonus_returns_to_home(self):
+        console, emus, asked, _ = self.make([0, None, None])
+        console.handle(OpenHome("RESET"))
+        self.assertEqual([title for title, _i in asked], ["", "Бонус", ""])
+        self.assertEqual(emus.emu.launched, [])
+
+    def test_system_menu_and_cancel(self):
+        console, emus, _a, _h = self.make([1])
+        console.handle(OpenHome("RESET"))
+        self.assertEqual(emus.emu.launched, ["ps2_bios"])
+        console, emus, _a, hidden = self.make([picker.CANCELLED])
+        console.handle(OpenHome("RESET"))
+        self.assertEqual((emus.emu.launched, hidden), ([], [1]))
+
+    def test_play_disc_in_drive(self):
+        console, emus, _a, _h = self.make([0], drive=("G:", "MGS3"))
+        console.handle(OpenHome("RESET"))
+        self.assertEqual(emus.emu.launched, ["mgs3"])
+
+
+class CancelTests(unittest.TestCase):
+    def test_cancel_closes_open_menu(self):
+        class Splash:
+            hwnd = 1
+
+            def show_menu(self, *a):
+                pass
+
+            def select(self, i):
+                pass
+
+            def hide(self):
+                pass
+
+        self.assertFalse(picker.cancel_active())  # меню не открыто — нечего закрывать
+        calls = {"n": 0}
+
+        def sleep(_):
+            calls["n"] += 1
+            if calls["n"] == 3:
+                self.assertTrue(picker.cancel_active())
+
+        result = picker.choose(Splash(), None, "", ["a", "b"], keyboard=lambda vk: False, sleep=sleep)
+        self.assertEqual(result, picker.CANCELLED)
+        self.assertFalse(picker.cancel_active())
 
 
 if __name__ == "__main__":

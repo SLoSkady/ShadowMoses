@@ -12,13 +12,15 @@ from pathlib import Path
 
 from . import APP_NAME, __version__, picker, winapi
 from .autoplay import AutoPlayBlocker
-from .console import Console, DiscInserted, DiscRemoved, ExitRequested, LaunchFromDrive, SessionStore, SwapPorts
+from .console import (PS2_SYSTEM, Console, DiscInserted, DiscRemoved, ExitRequested, LaunchFromDrive, OpenHome, SessionStore,
+                      SwapPorts)
 from .drives import DriveWatcher
 from .emulators import Emulators
 from .gamepad import SWAP_COMBO, ComboWatcher, XInput
 from .library import Library, LibraryError
 from .padports import PadPorts
 from .paths import Layout, RootMonitor, RootNotFound, find_root
+from .settings import SettingsStore
 from .splash import Splash
 from .tray import TrayWindow
 
@@ -96,6 +98,8 @@ def main(argv: list[str] | None = None) -> int:
         log.warning("Нет файла образа: %s", path)
 
     emulators = Emulators(layout, dry_run=args.dry_run)
+    prefs = SettingsStore(None if args.dry_run else layout.system / "settings.json")
+    emulators.use_settings(lambda: prefs.settings)
     emulators.prepare_all()
 
     watcher: DriveWatcher | None = None
@@ -109,14 +113,33 @@ def main(argv: list[str] | None = None) -> int:
         pads=xinput.connected if xinput else (lambda: [0]),
         # меню выбора игры для дисков-сборников рисуется в окне заставки (splash создаётся ниже)
         choose=lambda title, items: picker.choose(splash if splash.hwnd else None, xinput, title, items),
+        # главное меню по RESET: окно не прячется между экранами меню и заставкой загрузки
+        # (без окна меню не бывает: в отличие от сборника, тут нечего выбирать «по умолчанию»)
+        # звук открытия — только у первого экрана меню, переходы внутри меню без него
+        menu=lambda title, items, adjust=None: picker.choose(
+            splash, xinput, title, items, hide=False, adjust=adjust,
+            sound=None if splash.showing_menu else "open") if splash.hwnd else None,
+        hide_menu=lambda: splash.hide_menu(),
+        has_ps2_bios=emulators.for_game(PS2_SYSTEM).has_bios,
+        settings=prefs,
+        on_settings_changed=lambda s: setattr(splash, "muted", not s.menu_sounds),
         store=store,
         home_ports=PadPorts(layout.pad_sockets, present=xinput.connected if xinput else (lambda: [0])).home,
     )
     record = store.load() if store else None
     if record is not None:
         console.adopt(record, winapi.AttachedProcess.open)  # игра осталась от прошлой копии программы
+    def on_insert(drive) -> None:
+        picker.cancel_active()  # вставили диск, пока открыто меню, — закрываем меню, играем диск
+        console.post(DiscInserted(drive.drive, drive.label))
+
+    def on_reset() -> None:
+        # RESET при открытом меню закрывает меню; иначе — выход из игры (если идёт) и главное меню
+        if not picker.cancel_active():
+            console.post(OpenHome("кнопка RESET"))
+
     watcher = DriveWatcher(
-        on_insert=lambda d: console.post(DiscInserted(d.drive, d.label)),
+        on_insert=on_insert,
         on_remove=lambda d: console.post(DiscRemoved(d.drive, d.label)),
     )
     combo = ComboWatcher(
@@ -191,12 +214,13 @@ def main(argv: list[str] | None = None) -> int:
         build_menu=build_menu,
         on_command=on_command,
         on_double_click=lambda: console.post(LaunchFromDrive()),
-        hotkeys={winapi.VK_F23: lambda: console.post(ExitRequested("кнопка RESET"))},
+        hotkeys={winapi.VK_F23: on_reset},
     )
     console.notify = tray.notify
     # Окно «Автозапуск» Windows убираем только для дисков консоли.
     autoplay = AutoPlayBlocker(should_cancel=lambda path, label: library.knows(label))
-    splash = Splash()
+    splash = Splash(layout.theme)
+    splash.muted = not prefs.settings.menu_sounds
 
     console.start()
     watcher.start()

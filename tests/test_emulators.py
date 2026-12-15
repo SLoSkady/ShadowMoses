@@ -1,4 +1,4 @@
-import tempfile
+﻿import tempfile
 import unittest
 from pathlib import Path
 
@@ -131,6 +131,14 @@ class EmulatorTests(unittest.TestCase):
         game, disc = self.library.lookup("MGS2")
         command = Pcsx2(self.layout).command(game, disc)
         self.assertEqual(command[1:], ["-nogui", "-fullscreen", "--", str(self.root / "Games/mgs2.iso")])
+
+    def test_pcsx2_system_menu_boots_bios(self):
+        from shadowmoses.console import PS2_SYSTEM
+        pcsx2 = Pcsx2(self.layout)
+        self.assertEqual(pcsx2.command(PS2_SYSTEM, PS2_SYSTEM.discs[0])[1:], ["-nogui", "-fullscreen", "-bios"])
+        self.assertTrue(pcsx2.has_bios())
+        (self.root / "Emulators/PCSX2/bios/scph70004.bin").unlink()
+        self.assertFalse(pcsx2.has_bios())
 
     def test_dry_run_launch_and_stop(self):
         game, disc = self.library.lookup("MGS2")

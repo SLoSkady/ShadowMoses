@@ -30,12 +30,15 @@ put a disc in the tray, and the matching game starts from an SSD in an emulator,
   does not change whichever PC port the hub is plugged into. Set it up once after assembling the case:
   «Настроить гнёзда геймпадов.cmd» asks you to press a button on the left gamepad, then on the right
   one, and saves `System\pad_sockets.json`. Without that file the order is the usual one.
-- **RESET button on the case:** an RP2040-Zero (no soldering) acts as a USB keyboard and presses F23 when the case button pushes its BOOT button; the program catches F23 globally and closes the game. Firmware: `firmware/reset_button`.
-- **Collection discs:** one disc for several games (`"collections"` in `library.json`). Inserting it shows a menu in the codec style; pick a game with the D-pad/stick or arrows, confirm with A/✕/Enter.
+- **RESET button on the case:** an RP2040-Zero (no soldering) acts as a USB keyboard and presses F23 when the case button pushes its BOOT button; the program catches F23 globally: it closes the running game and opens the home menu (drive disc, bonus games from `"bonus"` in `library.json`, the real PS2 system menu via PCSX2 `-bios`, settings: game volume, menu sounds, screen format — PCSX2 widescreen patches / 4:3 / stretch — and internal resolution, saved to `System/settings.json`; a bonus game on several discs asks which disc to start). Pressing RESET again closes the menu. Firmware: `firmware/reset_button`.
+- **Collection discs:** one disc for several games (`"collections"` in `library.json`). Inserting it shows a game menu; pick a game with the D-pad/stick or arrows, confirm with A/✕/Enter.
 - The Windows AutoPlay window does not pop up for the console's discs. Other discs and flash drives
   work as usual.
-- While a game is starting, the screen shows a codec-style splash: the 140.85 frequency on a green
-  seven-segment display and the game's title. The desktop never flashes between games.
+- While a game is starting, the screen shows a loading splash with the game's title. Menus and the splash
+  share one PS2-like look: an animated background (60 fps, decoded ahead in a worker thread, drawn in step
+  with the display), smooth cross-fades between screens and optional menu sounds. The look comes from
+  `System/theme` on the SSD (`bg/*.jpg` frames, `logo.png`, `open/move/ok/back.wav`); without it the
+  background is a plain gradient. The desktop never flashes between games.
 - A disc that is already in the drive when the program starts does not launch anything (otherwise the
   game would start every time the PC boots). Double-click the tray icon to launch it.
 
@@ -204,7 +207,7 @@ XInput gamepad.
 | `shadowmoses/padports.py`, `padsetup.py` | controller sockets: which gamepad is player 1 / player 2 |
 | `shadowmoses/tray.py` | tray icon, menu, notifications, Windows device messages |
 | `shadowmoses/autoplay.py` | hides the Windows AutoPlay window for the console's discs (`IQueryCancelAutoPlay`) |
-| `shadowmoses/splash.py` | the codec-style splash screen shown while a game starts |
+| `shadowmoses/splash.py` | the loading splash and gamepad menus (GDI+, render and decoder threads) |
 | `shadowmoses/library.py` | reads and validates `library.json` |
 | `shadowmoses/inifile.py` | careful edits of the emulators' ini files |
 | `shadowmoses/discimage.py` | builds the ISO images of the key discs |

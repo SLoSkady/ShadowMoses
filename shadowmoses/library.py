@@ -24,6 +24,7 @@ class Disc:
     label: str
     number: int               # 1, 2, ... (для «Диск 2»)
     image: Path | None = None  # образ на SSD (у ПК-игр его нет)
+    title: str = ""            # подпись в меню выбора диска (для игр из «Бонуса»)
 
 
 @dataclass(frozen=True)
@@ -49,13 +50,16 @@ class Collection:
 
 
 class Library:
-    def __init__(self, games: list[Game], collections: list[Collection] | None = None):
+    def __init__(self, games: list[Game], collections: list[Collection] | None = None,
+                 bonus: list[Game] | None = None):
         self.games = games
         self.collections = list(collections or [])
+        self.bonus = list(bonus or [])  # игры без диска: запускаются из раздела «Бонус» меню RESET
         self._by_label: dict[str, tuple[Game, Disc]] = {}
         for game in games:
             for disc in game.discs:
-                self._by_label[disc.label] = (game, disc)
+                if disc.label:
+                    self._by_label[disc.label] = (game, disc)
         self._collections = {c.label: c for c in self.collections}
 
     def lookup(self, label: str) -> tuple[Game, Disc] | None:
@@ -110,16 +114,18 @@ class Library:
             if platform == "pc" and not command:
                 raise LibraryError(f'{where}: для ПК-игры нужно поле "command" (ярлык, exe или steam://...)')
             raw_discs = raw.get("discs")
-            if not isinstance(raw_discs, list) or not raw_discs:
+            if raw_discs is None and ("image" in raw or platform == "pc"):
+                # игра без диска (для раздела «Бонус»): образ, если есть, указан прямо у игры
+                raw_discs = [{"label": "", "image": raw.get("image")}]
+            elif not isinstance(raw_discs, list) or not raw_discs:
                 raise LibraryError(f'{where}: нужен список "discs" хотя бы с одним диском')
             discs: list[Disc] = []
             for number, raw_disc in enumerate(raw_discs, start=1):
-                label = normalize_label(str(raw_disc.get("label", "")))
-                if not label:
-                    raise LibraryError(f'{where}, диск {number}: нет поля "label"')
-                if label in labels:
+                label = normalize_label(str(raw_disc.get("label") or ""))
+                if label and label in labels:
                     raise LibraryError(f'{where}: метка {label} уже занята игрой "{labels[label]}"')
-                labels[label] = game_id
+                if label:
+                    labels[label] = game_id
                 image = raw_disc.get("image")
                 if platform != "pc" and not image:
                     raise LibraryError(f'{where}, диск {number}: нет поля "image" (путь к образу)')
@@ -128,7 +134,8 @@ class Library:
                     image_path = Path(image)
                     if not image_path.is_absolute():
                         image_path = root / image_path
-                discs.append(Disc(label=label, number=number, image=image_path))
+                discs.append(Disc(label=label, number=number, image=image_path,
+                                  title=str(raw_disc.get("title") or "")))
             games.append(Game(id=game_id, title=title, platform=platform, discs=tuple(discs), command=command))
         by_id = {g.id: g for g in games}
         collections: list[Collection] = []
@@ -153,4 +160,17 @@ class Library:
                 raise LibraryError(f'{where} ({label}): нет игр с id {", ".join(map(str, missing))}')
             collections.append(Collection(label=label, title=str(raw.get("title") or label),
                                           games=tuple(by_id[i] for i in ids_in)))
-        return cls(games, collections)
+        raw_bonus = data.get("bonus", [])
+        if not isinstance(raw_bonus, list):
+            raise LibraryError('"bonus" должен быть списком id игр')
+        missing = [i for i in raw_bonus if i not in by_id]
+        if missing:
+            raise LibraryError(f'"bonus": нет игр с id {", ".join(map(str, missing))}')
+        # диск без метки не вставишь в привод — такую игру можно запустить только из «Бонуса» или сборника
+        reachable = set(raw_bonus) | {g.id for c in collections for g in c.games}
+        for game in games:
+            unlabeled = [d.number for d in game.discs if not d.label]
+            if unlabeled and game.id not in reachable:
+                raise LibraryError(f'игра "{game.id}", диск {unlabeled[0]}: нет поля "label" '
+                                   f'(без метки игру можно запустить только из "bonus")')
+        return cls(games, collections, [by_id[i] for i in raw_bonus])

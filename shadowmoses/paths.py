@@ -1,4 +1,4 @@
-"""Где лежат файлы консоли: корень SSD и служебные папки."""
+﻿"""Где лежат файлы консоли: корень SSD и служебные папки."""
 
 from __future__ import annotations
 
@@ -50,6 +50,11 @@ class Layout:
     def runtime(self) -> Path:
         """Временные файлы, которые программа создаёт сама (например, списки дисков)."""
         return self.system / "runtime"
+
+    @property
+    def theme(self) -> Path:
+        """Оформление меню: кадры фона (bg/*.jpg), логотип (logo.png), звуки (*.wav). Необязательно."""
+        return self.system / "theme"
 
     @property
     def emulators(self) -> Path:

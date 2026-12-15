@@ -1,30 +1,51 @@
+import tempfile
 import unittest
+from pathlib import Path
 
-from shadowmoses.splash import codec_layout, segment_rects
+from shadowmoses.splash import VISIBLE_ROWS, Theme, loading_panel, menu_rows
 
 
 class SplashLayoutTests(unittest.TestCase):
-    def test_digits_fit_on_screen_and_are_centered(self):
-        for width, height in ((1920, 1080), (1280, 720), (3840, 2160)):
-            rects = codec_layout(width, height)
-            for (left, top, right, bottom), _lit in rects:
-                self.assertTrue(0 <= left < right <= width and 0 <= top < bottom <= height, (width, height))
-            digits = [r for r, lit in rects[:-10]]
-            middle = (min(r[0] for r in digits) + max(r[2] for r in digits)) / 2
-            self.assertAlmostEqual(middle, width / 2, delta=width * 0.02)
+    def test_rows_fit_on_screen(self):
+        for width, height in ((1920, 1080), (1280, 720), (1366, 768), (1280, 1024), (3840, 2160)):
+            for count in (1, 4, VISIBLE_ROWS):
+                rows = menu_rows(width, height, count, 0)
+                self.assertEqual([i for i, _r in rows], list(range(count)))
+                for _i, (left, top, right, bottom) in rows:
+                    self.assertTrue(0 <= left < right <= width and 0 <= top < bottom <= height * 0.87)
 
-    def test_eight_lights_all_segments_and_one_only_two(self):
-        rects = codec_layout(1920, 1080, frequency="81")
-        eight, one = rects[:7], rects[7:14]
-        self.assertTrue(all(lit for _r, lit in eight))
-        self.assertEqual(sum(lit for _r, lit in one), 2)
+    def test_long_list_scrolls_to_keep_selection_visible(self):
+        for selected in range(12):
+            shown = [i for i, _r in menu_rows(1920, 1080, 12, selected)]
+            self.assertEqual(len(shown), VISIBLE_ROWS)
+            self.assertIn(selected, shown)
+        self.assertEqual([i for i, _r in menu_rows(1920, 1080, 12, 11)][-1], 11)
 
-    def test_segments_do_not_overlap(self):
-        parts = list(segment_rects(0, 0, 60, 120, 12).values())
-        for i, a in enumerate(parts):
-            for b in parts[i + 1:]:
-                overlap = min(a[2], b[2]) > max(a[0], b[0]) and min(a[3], b[3]) > max(a[1], b[1])
-                self.assertFalse(overlap, (a, b))
+    def test_loading_panel_is_centered(self):
+        left, top, right, bottom = loading_panel(1920, 1080)
+        self.assertAlmostEqual((left + right) / 2, 960, delta=1)
+        self.assertAlmostEqual((top + bottom) / 2, 540, delta=1)
+
+
+class ThemeTests(unittest.TestCase):
+    def test_missing_folder_means_plain_background(self):
+        theme = Theme(Path("Z:/нет/такой/папки"))
+        self.assertEqual(theme.frames, [])
+        self.assertIsNone(theme.logo)
+        self.assertIsNone(theme.sound("ok"))
+        self.assertIsNone(Theme(None).sound("ok"))
+
+    def test_frames_sorted_and_sounds_found(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "bg").mkdir()
+            for name in ("002.jpg", "000.jpg", "001.jpg", "notes.txt"):
+                (root / "bg" / name).write_bytes(b"")
+            (root / "ok.wav").write_bytes(b"")
+            theme = Theme(root)
+            self.assertEqual([p.name for p in theme.frames], ["000.jpg", "001.jpg", "002.jpg"])
+            self.assertEqual(theme.sound("ok"), root / "ok.wav")
+            self.assertIsNone(theme.sound("move"))
 
 
 if __name__ == "__main__":

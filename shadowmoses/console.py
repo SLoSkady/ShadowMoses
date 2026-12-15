@@ -17,7 +17,9 @@ from pathlib import Path
 from typing import Callable
 
 from .emulators import NORMAL_PORTS, Emulator, LaunchError, Ports
+from . import settings as prefs_menu
 from .library import Disc, Game, Library
+from .settings import Settings, SettingsStore
 
 log = logging.getLogger(__name__)
 
@@ -62,6 +64,20 @@ class LaunchFromDrive:
     """
 
     quiet: bool = False
+
+
+@dataclass(frozen=True)
+class OpenHome:
+    """Кнопка RESET: закрыть игру, если идёт, и открыть главное меню консоли."""
+
+    source: str
+
+
+# Игра-пустышка для пункта «Системное меню PS2»: PCSX2 без образа загружает BIOS
+PS2_SYSTEM = Game(id="ps2_bios", title="Системное меню PS2", platform="ps2", discs=(Disc(label="", number=1),))
+
+HOME_PLAY, HOME_BONUS, HOME_BIOS, HOME_SETTINGS, HOME_CLOSE = "play", "bonus", "bios", "settings", "close"
+BONUS_EMPTY = "Скоро здесь появятся новые игры"
 
 
 @dataclass(frozen=True)
@@ -146,6 +162,11 @@ class Console:
         choose: Callable[[str, list[str]], int | None] = lambda title, items: 0,
         store: SessionStore | None = None,
         home_ports: Callable[[], Ports] = lambda: NORMAL_PORTS,
+        menu: Callable[..., int | None] | None = None,  # (title, items, adjust=None)
+        has_ps2_bios: Callable[[], bool] = lambda: False,
+        hide_menu: Callable[[], None] = lambda: None,
+        settings: SettingsStore | None = None,
+        on_settings_changed: Callable[[Settings], None] = lambda s: None,
     ):
         self._library = library
         self._emulators = emulators
@@ -154,6 +175,11 @@ class Console:
         self._watch_process = watch_process or self._start_exit_waiter
         self._pads = pads  # номера подключённых геймпадов (XInput)
         self._choose = choose  # меню выбора игры для дисков-сборников
+        self._menu = menu or choose  # то же меню, но окно не прячется после выбора (главное меню RESET)
+        self._has_ps2_bios = has_ps2_bios
+        self._hide_menu = hide_menu  # убрать меню, если его не сменила заставка загрузки
+        self._settings = settings  # раздел «Настройки» меню RESET (None — раздела нет)
+        self._on_settings_changed = on_settings_changed
         self._store = store
         self._home_ports = home_ports  # какой геймпад в каком порту — по гнёздам на корпусе (padports.py)
         self._queue: queue.Queue = queue.Queue()
@@ -239,6 +265,8 @@ class Console:
             self._on_launch_from_drive(event.quiet)
         elif isinstance(event, SwapPorts):
             self._on_swap_ports(event)
+        elif isinstance(event, OpenHome):
+            self._on_open_home(event)
         else:
             log.warning("Неизвестное событие: %r", event)
 
@@ -258,17 +286,117 @@ class Console:
         collection = self._library.collection(label)
         if self._session is not None:
             self._stop_session()  # меню рисуется поверх всего — сначала закрываем текущую игру
-        choice = self._choose(collection.title, [g.title for g in collection.games])
-        if choice is None:
-            return
-        game = collection.games[choice]
-        self._play(game, game.discs[0])
+        try:
+            choice = self._menu(collection.title, [g.title for g in collection.games])
+            if choice is None or choice < 0:
+                return
+            game = collection.games[choice]
+            self._play(game, game.discs[0])  # заставка загрузки плавно сменит меню
+        finally:
+            self._hide_menu()
 
     def _on_exit_requested(self, event: ExitRequested) -> None:
         if self._session is None:
             return
         log.info("Выход из игры (%s)", event.source)
         self._stop_session()
+
+    def home_items(self) -> list[tuple[str, str]]:
+        """Пункты главного меню: (код, подпись)."""
+        items = []
+        title = self._title_in_drive()
+        if title:
+            items.append((HOME_PLAY, f"Играть: {title}"))
+        items.append((HOME_BONUS, "Бонус"))  # всегда: сюда добавляются игры, которым не досталось диска
+        if self._has_ps2_bios():
+            items.append((HOME_BIOS, "Системное меню PS2"))
+        if self._settings is not None:
+            items.append((HOME_SETTINGS, "Настройки"))
+        items.append((HOME_CLOSE, "Закрыть меню"))
+        return items
+
+    def _title_in_drive(self) -> str | None:
+        for _drive, label in self._discs_in_drives():
+            collection = self._library.collection(label)
+            if collection:
+                return collection.title
+        found = self.known_disc()
+        return found[1].title if found else None
+
+    def _on_open_home(self, event: OpenHome) -> None:
+        if self._session is not None:
+            log.info("Выход из игры (%s)", event.source)
+            self._stop_session()
+        log.info("Главное меню (%s)", event.source)
+        try:
+            self._home_loop()
+        finally:
+            self._hide_menu()
+
+    def _home_loop(self) -> None:
+        while True:
+            items = self.home_items()
+            choice = self._menu("", [text for _code, text in items])
+            if choice is None or choice < 0:
+                return
+            code = items[choice][0]
+            if code == HOME_PLAY:
+                self._on_launch_from_drive()
+                return
+            if code == HOME_BIOS:
+                self._play(PS2_SYSTEM, PS2_SYSTEM.discs[0])
+                return
+            if code == HOME_BONUS:
+                if self._bonus_menu():
+                    return
+                continue  # «назад» из бонуса — снова главное меню
+            if code == HOME_SETTINGS:
+                if self._settings_menu():
+                    return
+                continue
+            return
+
+    def _settings_menu(self) -> bool:
+        """Раздел «Настройки»: ←/→ меняют значение, сразу сохраняется. True — меню закрыли снаружи."""
+        store = self._settings
+
+        def adjust(index: int, direction: int) -> list[str]:
+            prefs_menu.step(store.settings, index, direction)
+            store.save()
+            self._on_settings_changed(store.settings)
+            return prefs_menu.menu_items(store.settings)
+
+        choice = self._menu("Настройки", prefs_menu.menu_items(store.settings), adjust=adjust)
+        return choice is not None and choice < 0
+
+    def _bonus_menu(self) -> bool:
+        """Раздел «Бонус». True — меню больше не нужно (игра запущена или меню закрыли),
+        False — «назад» в главное меню."""
+        bonus = self._library.bonus
+        while True:
+            pick = self._menu("Бонус", [g.title for g in bonus] or [BONUS_EMPTY])
+            if pick is None or not bonus:
+                return pick is not None and pick < 0
+            if pick < 0:
+                return True
+            disc = self._pick_disc(bonus[pick])
+            if disc is None:
+                continue  # «назад» из выбора диска — снова список бонуса
+            if disc is not False:
+                self._play(bonus[pick], disc)
+            return True
+
+    def _pick_disc(self, game: Game) -> Disc | None | bool:
+        """Игра из «Бонуса» на нескольких дисках: спросить, какой запустить.
+        None — «назад», False — меню закрыли совсем."""
+        if not game.multi_disc:
+            return game.discs[0]
+        choice = self._menu(game.title, [d.title or f"Диск {d.number}" for d in game.discs])
+        if choice is None:
+            return None
+        if choice < 0:
+            return False
+        return game.discs[choice]
 
     def _on_game_exited(self, event: GameExited) -> None:
         session = self._session

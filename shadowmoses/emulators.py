@@ -1,4 +1,4 @@
-"""Запуск игр: PCSX2 для PS2, DuckStation для PS1, ярлыки и exe для ПК-игр."""
+﻿"""Запуск игр: PCSX2 для PS2, DuckStation для PS1, ярлыки и exe для ПК-игр."""
 
 from __future__ import annotations
 
@@ -14,6 +14,7 @@ from . import winapi
 from .inifile import IniFile
 from .library import Disc, Game
 from .paths import Layout
+from .settings import Settings
 
 log = logging.getLogger(__name__)
 
@@ -53,8 +54,11 @@ def bind_pads(ini: IniFile, pad_type: str, mapping: dict[str, str], ports: Ports
             ini.set_list(section, control, values)
 
 
-def upscale(native_lines: int, limit: int, screen: int = 0) -> int:
-    """Во сколько раз поднять внутреннее разрешение, чтобы картинка была не ниже экрана."""
+def upscale(native_lines: int, limit: int, screen: int | None = None) -> int:
+    """Во сколько раз поднять внутреннее разрешение, чтобы картинка была не ниже экрана.
+    screen: высота, под которую поднимать; None — под монитор, 0 — родное разрешение консоли."""
+    if screen == 0:
+        return 1
     screen = screen or winapi.screen_height() or 1080
     return max(2, min(limit, math.ceil(screen / native_lines)))
 
@@ -112,7 +116,8 @@ class Emulator:
     def __init__(self, layout: Layout, dry_run: bool = False):
         self.layout = layout
         self.dry_run = dry_run
-        self.splash = None  # заставка «кодек» на время запуска (splash.Splash), если есть
+        self.splash = None  # заставка загрузки на время запуска (splash.Splash), если есть
+        self.prefs = lambda: Settings()  # настройки из меню RESET (громкость, экран, разрешение)
 
     def show_splash(self, title: str, note: str = "Загрузка…") -> None:
         if self.splash is not None and not self.dry_run:
@@ -272,6 +277,9 @@ class Pcsx2(Emulator):
         ("UI", "PauseOnFocusLoss", False),
         ("UI", "InhibitScreensaver", True),
         ("AutoUpdater", "CheckAtStartup", False),  # без окон «вышло обновление»
+        # Точность смешивания цветов: High. Её советует база игр PCSX2 для MGS2, MGS3, Tekken 5 —
+        # иначе в игре всплывает предупреждение, а блики и полупрозрачность хуже. 0 мин. … 5 макс.
+        ("EmuCore/GS", "accurate_blending_unit", 3),
     ]
 
     @property
@@ -285,9 +293,15 @@ class Pcsx2(Emulator):
         return self.folder / "inis" / "PCSX2.ini"
 
     def extra_settings(self) -> list[Setting]:
+        prefs = self.prefs()
         return [
             ("Filenames", "BIOS", find_bios(self.folder / "bios")),
-            ("EmuCore/GS", "upscale_multiplier", upscale(448, limit=6)),  # PS2 рисует ~448 строк
+            ("EmuCore/GS", "upscale_multiplier", upscale(448, limit=6, screen=prefs.screen_height())),  # ~448 строк
+            ("SPU2/Output", "StandardVolume", prefs.volume),
+            # «широкий»: патчи широкого экрана из PCSX2 (и наши для русских версий в patches\) сами
+            # переключают картинку в 16:9; у игр без патча остаётся 4:3
+            ("EmuCore", "EnableWideScreenPatches", prefs.screen == "wide"),
+            ("EmuCore/GS", "AspectRatio", "Stretch" if prefs.screen == "stretch" else "Auto 4:3/3:2"),
         ]
 
     def configure_pads(self, ini: IniFile, ports: Ports) -> None:
@@ -295,7 +309,16 @@ class Pcsx2(Emulator):
 
     def command(self, game: Game, disc: Disc, state: Path | None = None) -> list[str]:
         # -nogui: только окно игры, без главного окна; когда игру закрывают, PCSX2 сам выходит.
+        if disc.image is None:
+            return [str(self.exe()), "-nogui", "-fullscreen", "-bios"]  # системное меню PS2 (BIOS)
         return [str(self.exe()), "-nogui", "-fullscreen", "--", str(disc.image)]
+
+    def has_bios(self) -> bool:
+        try:
+            find_bios(self.folder / "bios")
+            return True
+        except LaunchError:
+            return False
 
 
 class DuckStation(Emulator):
@@ -333,9 +356,12 @@ class DuckStation(Emulator):
 
     def extra_settings(self) -> list[Setting]:
         bios = find_bios(self.folder / "bios")
+        prefs = self.prefs()
         return [
             ("BIOS", "PathNTSCU", bios), ("BIOS", "PathNTSCJ", bios), ("BIOS", "PathPAL", bios),
-            ("GPU", "ResolutionScale", upscale(240, limit=8)),  # PS1 рисует ~240 строк
+            ("GPU", "ResolutionScale", upscale(240, limit=8, screen=prefs.screen_height())),  # ~240 строк
+            ("Audio", "OutputVolume", prefs.volume),
+            ("Display", "AspectRatio", "Stretch To Fill" if prefs.screen == "stretch" else "Auto (Game Native)"),
         ]
 
     def configure_pads(self, ini: IniFile, ports: Ports) -> None:
@@ -403,7 +429,12 @@ class PcLauncher(Emulator):
         if not path.exists():
             raise LaunchError(f"Не найден ярлык или файл игры: {path}")
         if path.suffix.lower() == ".exe":
-            process = subprocess.Popen([str(path)], cwd=str(path.parent))
+            self.show_splash(game.title, "Загрузка…")
+            try:
+                process = subprocess.Popen([str(path)], cwd=str(path.parent))
+            except OSError:
+                self.hide_splash()
+                raise
             threading.Thread(target=self._bring_to_front, args=(process,), daemon=True).start()
             return process
         os.startfile(str(path))
@@ -422,6 +453,11 @@ class Emulators:
 
     def for_game(self, game: Game) -> Emulator:
         return self._by_platform[game.platform]
+
+    def use_settings(self, prefs) -> None:
+        """prefs() → текущие Settings: читаются при каждом запуске игры."""
+        for emulator in self._by_platform.values():
+            emulator.prefs = prefs
 
     def use_splash(self, splash) -> None:
         for emulator in self._by_platform.values():
