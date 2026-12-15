@@ -111,6 +111,7 @@ class Emulator:
     supports_disc_change = False
     supports_port_swap = False  # можно ли переставить геймпад в другой порт посреди игры
     supports_pause = False      # можно ли поставить игру на паузу (RESET в игре — меню поверх неё)
+    supports_snapshot = False   # сохраняет ли момент игры при закрытии («Продолжить с места»)
     PAUSE_HOTKEY = "Keyboard/F14"
     settings: list[Setting] = []      # что принудительно ставим в настройках эмулятора
     new_ini_settings: list[Setting] = []  # что нужно, если файла настроек ещё нет
@@ -285,6 +286,7 @@ class Emulator:
 class Pcsx2(Emulator):
     name = "PCSX2"
     supports_pause = True
+    supports_snapshot = True
     new_ini_settings = [("UI", "SettingsVersion", 1)]
     settings = [
         ("UI", "SetupWizardIncomplete", False),  # не показывать мастер первого запуска
@@ -298,6 +300,8 @@ class Pcsx2(Emulator):
         # иначе в игре всплывает предупреждение, а блики и полупрозрачность хуже. 0 мин. … 5 макс.
         ("EmuCore/GS", "accurate_blending_unit", 3),
         ("Hotkeys", "TogglePause", Emulator.PAUSE_HOTKEY),  # этой клавишей программа ставит паузу (RESET)
+        # при закрытии запоминать момент игры: потом можно «Продолжить с места» (sstates/*.resume.p2s)
+        ("EmuCore", "SaveStateOnShutdown", True),
     ]
 
     @property
@@ -329,7 +333,13 @@ class Pcsx2(Emulator):
         # -nogui: только окно игры, без главного окна; когда игру закрывают, PCSX2 сам выходит.
         if disc.image is None:
             return [str(self.exe()), "-nogui", "-fullscreen", "-bios"]  # системное меню PS2 (BIOS)
-        return [str(self.exe()), "-nogui", "-fullscreen", "--", str(disc.image)]
+        resume = ["-statefile", str(state)] if state is not None else []
+        return [str(self.exe()), "-nogui", "-fullscreen", *resume, "--", str(disc.image)]
+
+    def resume_state(self, since: float) -> Path | None:
+        folder = self.folder / "sstates"
+        found = [p for p in folder.glob("*.resume.p2s") if p.stat().st_mtime >= since - 2] if folder.is_dir() else []
+        return max(found, key=lambda p: p.stat().st_mtime) if found else None
 
     def has_bios(self) -> bool:
         try:
@@ -344,6 +354,7 @@ class DuckStation(Emulator):
     supports_disc_change = True
     supports_port_swap = True
     supports_pause = True
+    supports_snapshot = True
     DISC_HOTKEY = "Keyboard/F13"
     settings = [
         ("Main", "SetupWizardIncomplete", False),

@@ -132,6 +132,21 @@ class EmulatorTests(unittest.TestCase):
         command = Pcsx2(self.layout).command(game, disc)
         self.assertEqual(command[1:], ["-nogui", "-fullscreen", "--", str(self.root / "Games/mgs2.iso")])
 
+    def test_pcsx2_resume_state(self):
+        game, disc = self.library.lookup("MGS2")
+        pcsx2 = Pcsx2(self.layout)
+        states = self.root / "Emulators/PCSX2/sstates"
+        states.mkdir()
+        old = states / "SLUS-20554 (953B238D).resume.p2s"
+        old.write_bytes(b"x")
+        os.utime(old, (time.time() - 600, time.time() - 600))
+        self.assertIsNone(pcsx2.resume_state(since=time.time()))
+        old.write_bytes(b"y")
+        self.assertEqual(pcsx2.resume_state(since=time.time() - 5), old)
+        command = pcsx2.command(game, disc, state=old)
+        self.assertEqual(command[1:5], ["-nogui", "-fullscreen", "-statefile", str(old)])
+        self.assertEqual(command[5:], ["--", str(self.root / "Games/mgs2.iso")])
+
     def test_pcsx2_system_menu_boots_bios(self):
         from shadowmoses.console import PS2_SYSTEM
         pcsx2 = Pcsx2(self.layout)

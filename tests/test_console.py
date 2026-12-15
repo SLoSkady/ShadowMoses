@@ -459,3 +459,61 @@ class GameMenuTests(unittest.TestCase):
         session = self.make([])
         self.console.handle(GameExited(session.id))
         self.assertEqual(self.log, ["closed"])
+
+
+class SnapshotTests(unittest.TestCase):
+    """«Продолжить с места»: эмулятор сохраняет момент при закрытии, при запуске — спрашиваем."""
+
+    def setUp(self):
+        from shadowmoses.console import SnapshotStore
+        self._tmp = tempfile.TemporaryDirectory()
+        self.state = Path(self._tmp.name) / "SLUS-20554 (953B238D).resume.p2s"
+        self.emulators = FakeEmulators()
+        self.ps2 = self.emulators.by_platform["ps2"]
+        self.ps2.supports_snapshot = True
+        self.ps2.resume_state = lambda since: self.state if self.state.exists() else None
+        self.store = SnapshotStore(Path(self._tmp.name) / "snapshots.json")
+        self.answers, self.asked, self.hidden = [], [], []
+        self.console = Console(LIBRARY, self.emulators, watch_process=lambda s: None, snapshots=self.store,
+                               menu=lambda title, items, adjust=None: self.asked.append((title, items))
+                               or self.answers.pop(0), hide_menu=lambda: self.hidden.append(1))
+
+    def tearDown(self):
+        self._tmp.cleanup()
+
+    def play_and_close(self):
+        self.console.handle(DiscInserted("E:", "MGS2"))
+        self.state.write_bytes(b"state")  # эмулятор сохранил момент при закрытии
+        self.console.handle(ExitRequested("SELECT + START"))
+
+    def test_first_launch_does_not_ask(self):
+        self.console.handle(DiscInserted("E:", "MGS2"))
+        self.assertEqual(self.asked, [])
+        self.assertEqual(self.ps2.launch_args[-1][1], None)
+
+    def test_continue_from_snapshot(self):
+        self.play_and_close()
+        self.assertEqual(self.store.get("mgs2")["state"], str(self.state))
+        self.answers = [0]
+        self.console.handle(DiscInserted("E:", "MGS2"))
+        self.assertEqual(self.asked[0][1][1], "Начать заново")
+        self.assertTrue(self.asked[0][1][0].startswith("Продолжить с места"))
+        self.assertEqual(self.ps2.launch_args[-1][1], self.state)
+        self.assertEqual(self.hidden, [1])
+
+    def test_start_over_or_back(self):
+        self.play_and_close()
+        self.answers = [1]
+        self.console.handle(DiscInserted("E:", "MGS2"))
+        self.assertIsNone(self.ps2.launch_args[-1][1])
+        launched = len(self.ps2.launched)
+        self.console.handle(ExitRequested("SELECT + START"))
+        self.answers = [None]                             # «назад» — не запускаем
+        self.console.handle(DiscInserted("E:", "MGS2"))
+        self.assertEqual(len(self.ps2.launched), launched)
+
+    def test_switching_games_saves_moment(self):
+        self.console.handle(DiscInserted("E:", "MGS2"))
+        self.state.write_bytes(b"state")
+        self.console.handle(DiscInserted("E:", "TEKKEN5"))  # другой диск — MGS2 закрывается
+        self.assertIsNotNone(self.store.get("mgs2"))

@@ -151,6 +151,42 @@ class SessionStore:
         return record
 
 
+class SnapshotStore:
+    """Где лежит последний сохранённый момент каждой игры (эмуляторы сохраняют его при закрытии).
+    Файл System/runtime/snapshots.json: {id игры: {"state": путь, "disc": номер диска, "time": когда}}."""
+
+    def __init__(self, path: Path | None):
+        self._path = path
+        self._data: dict = {}
+        if path is not None and path.is_file():
+            try:
+                self._data = json.loads(path.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                self._data = {}
+
+    def get(self, game_id: str) -> dict | None:
+        item = self._data.get(game_id)
+        if not item or not Path(item.get("state", "")).is_file():
+            return None
+        return item
+
+    def put(self, game_id: str, state: Path, disc: int) -> None:
+        self._data[game_id] = {"state": str(state), "disc": disc, "time": time.time()}
+        if self._path is not None:
+            try:
+                self._path.parent.mkdir(parents=True, exist_ok=True)
+                self._path.write_text(json.dumps(self._data, ensure_ascii=False, indent=2), encoding="utf-8")
+            except OSError as e:
+                log.warning("Не сохранить %s: %s", self._path, e)
+
+
+def snapshot_label(when: float) -> str:
+    t = time.localtime(when)
+    today = time.localtime()
+    day = "сегодня" if (t.tm_year, t.tm_yday) == (today.tm_year, today.tm_yday) else time.strftime("%d.%m", t)
+    return f"Продолжить с места  · {day} {time.strftime('%H:%M', t)}"
+
+
 class Console:
     def __init__(
         self,
@@ -172,6 +208,7 @@ class Console:
         leave_menu: Callable[[], None] | None = None,
         wait_release: Callable[[], None] = lambda: None,
         on_game_closed: Callable[[], None] = lambda: None,
+        snapshots: SnapshotStore | None = None,
     ):
         self._library = library
         self._emulators = emulators
@@ -189,6 +226,7 @@ class Console:
         self._leave_menu = leave_menu or hide_menu  # убрать меню, возвращаясь в игру (музыка играет дальше)
         self._wait_release = wait_release  # дождаться, пока отпустят кнопки, — чтобы ✕ не дошёл до игры
         self._on_game_closed = on_game_closed  # игра закрылась сама или SELECT + START (не из меню)
+        self._snapshots = snapshots  # «Продолжить с места»: момент, сохранённый эмулятором при закрытии
         self._store = store
         self._home_ports = home_ports  # какой геймпад в каком порту — по гнёздам на корпусе (padports.py)
         self._queue: queue.Queue = queue.Queue()
@@ -422,6 +460,7 @@ class Console:
         if session is not None and session.id == event.session_id:
             log.info("Игра закрыта: %s", session.game.title)
             self._set_session(None)
+            self._remember_snapshot(session, time.time() - 30)
             self._on_game_closed()
 
     @staticmethod
@@ -542,13 +581,30 @@ class Console:
                 return
             log.warning("Сменить диск на ходу не вышло — перезапускаю игру с диска %d", disc.number)
 
+        asked = self._snapshots is not None and self._snapshots.get(game.id) is not None
+        try:
+            self._launch(game, disc)
+        finally:
+            if asked:
+                self._hide_menu()  # меню «Продолжить с места» сменилось заставкой загрузки (или запуск не удался)
+
+    def _launch(self, game: Game, disc: Disc) -> None:
+        state = None
+        snapshot = self._ask_snapshot(game)
+        if snapshot is False:
+            return  # передумали запускать
+        if snapshot is not None:
+            state = Path(snapshot["state"])
+            disc = next((d for d in game.discs if d.number == snapshot.get("disc")), disc)
+
         if self._session is not None:
             self._stop_session()
 
         emulator = self._emulators.for_game(game)
         home = self._home_ports() if game.platform != "pc" else NORMAL_PORTS
         try:
-            process = emulator.launch(game, disc, ports=home)
+            process = emulator.launch(game, disc, ports=home, state=state,
+                                      **({"note": "Продолжаем с места"} if state else {}))
         except (LaunchError, OSError) as e:
             log.error("Не удалось запустить %s: %s", game.title, e)
             self.notify("Не удалось запустить игру", str(e), "error")
@@ -561,15 +617,41 @@ class Console:
         self._set_session(Session(next(self._ids), game, disc, disc, emulator, process, home, home))
         self._watch_process(self._session)
 
+    def _ask_snapshot(self, game: Game):
+        """Есть сохранённый момент игры — спросить, продолжить ли с него.
+        dict — продолжить, None — начать заново (или снимка нет), False — передумали."""
+        if self._snapshots is None or not getattr(self._emulators.for_game(game), "supports_snapshot", False):
+            return None
+        snapshot = self._snapshots.get(game.id)
+        if snapshot is None:
+            return None
+        choice = self._menu(game.title, [snapshot_label(snapshot["time"]), "Начать заново"])
+        if choice is None or choice < 0:
+            return False
+        return snapshot if choice == 0 else None
+
+    def _remember_snapshot(self, session: Session, since: float) -> None:
+        emulator = session.emulator
+        if self._snapshots is None or not getattr(emulator, "supports_snapshot", False):
+            return
+        if not any(d.image for d in session.game.discs):
+            return  # системное меню PS2 — не игра
+        state = emulator.resume_state(since=since)
+        if state is not None:
+            log.info("Момент игры сохранён: %s", state)
+            self._snapshots.put(session.game.id, state, session.disc.number)
+
     def _stop_session(self) -> None:
         session = self._session
         if session is None:
             return
         log.info("Закрываю %s", session.game.title)
+        started = time.time()
         try:
             session.emulator.stop(session.process)
         finally:
             self._set_session(None)
+        self._remember_snapshot(session, started)
 
     def _set_session(self, session: Session | None) -> None:
         """Запомнить текущую игру — в памяти и в файле (на случай перезапуска программы)."""

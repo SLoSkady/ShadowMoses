@@ -12,7 +12,7 @@ from pathlib import Path
 
 from . import APP_NAME, __version__, picker, reader, winapi
 from .autoplay import AutoPlayBlocker
-from .console import (PS2_SYSTEM, Console, DiscInserted, DiscRemoved, ExitRequested, LaunchFromDrive, OpenHome, SessionStore,
+from .console import (PS2_SYSTEM, Console, SnapshotStore, DiscInserted, DiscRemoved, ExitRequested, LaunchFromDrive, OpenHome, SessionStore,
                       SwapPorts)
 from .drives import DriveWatcher
 from .emulators import Emulators
@@ -156,6 +156,7 @@ def main(argv: list[str] | None = None) -> int:
         leave_menu=lambda: splash.hide_menu(),
         wait_release=lambda: picker.wait_release(xinput),
         on_game_closed=lambda: None if splash.showing_menu else music.on_menu_close(),
+        snapshots=None if args.dry_run else SnapshotStore(layout.runtime / "snapshots.json"),
         has_ps2_bios=emulators.for_game(PS2_SYSTEM).has_bios,
         settings=prefs,
         on_settings_changed=lambda s: (apply_menu_sound(splash, s), music.apply_volume()),
