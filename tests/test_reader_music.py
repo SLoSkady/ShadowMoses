@@ -97,6 +97,10 @@ class FakeMci:
     def pause(self):
         self.state = "paused"
 
+    def restart(self):
+        self.log.append(("restart",))
+        self.state = "playing"
+
     def resume(self):
         self.state = "playing"
 
@@ -155,6 +159,29 @@ class MusicTests(unittest.TestCase):
             m.play(i)
         m.next()
         self.assertEqual(m.current, 2)                # 0 и 1 играли недавно
+
+    def test_previous_restart_and_modes(self):
+        m = self.music()
+        clock = [100.0]
+        m._clock = lambda: clock[0]
+        m.shuffle = False
+        m.play(0)
+        m.next()
+        self.assertEqual(m.current, 1)               # перемешивание выкл — по порядку
+        clock[0] += 10
+        m.previous()                                  # играет 10 с — этот трек сначала
+        self.assertEqual((m.current, self.mci.log[-1]), (1, ("restart",)))
+        m.previous()                                  # сразу ещё раз — предыдущий трек
+        self.assertEqual(m.current, 0)
+        m.toggle_repeat()
+        m._advance()                                  # трек доиграл, повтор вкл — тот же сначала
+        self.assertEqual(m.current, 0)
+        m.next()                                      # R1 всё равно листает дальше
+        self.assertEqual(m.current, 1)
+        m.toggle_shuffle()
+        again = Music(self.folder, self.state, device=FakeMci())
+        self.assertEqual((again.shuffle, again.repeat_one), (True, True))
+        self.assertTrue(m.now_playing()["repeat_one"])
 
     def test_queue_limit(self):
         from shadowmoses.music import QUEUE_MAX

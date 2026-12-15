@@ -18,8 +18,10 @@ log = logging.getLogger(__name__)
 DPAD_UP, DPAD_DOWN, DPAD_LEFT, DPAD_RIGHT = 0x0001, 0x0002, 0x0004, 0x0008
 BUTTON_START, BUTTON_A, BUTTON_B = 0x0010, 0x1000, 0x2000  # A — это ✕ на геймпадах PlayStation, B — ○
 BUTTON_X, BUTTON_Y = 0x4000, 0x8000  # X — □, Y — △
+BUTTON_BACK, BUTTON_LB, BUTTON_RB = 0x0020, 0x0100, 0x0200  # SELECT, L1, R1
 TRIGGER = 128                        # R2 нажат наполовину
 VK_SPACE, VK_BACK, VK_M = 0x20, 0x08, 0x4D  # с клавиатуры: пробел — □, Backspace — △, M — R2
+VK_Q, VK_E, VK_S, VK_R = 0x51, 0x45, 0x53, 0x52  # Q — L1, E — R1, S — SELECT, R — L2
 VK_LEFT, VK_UP, VK_RIGHT, VK_DOWN, VK_RETURN, VK_ESCAPE = 0x25, 0x26, 0x27, 0x28, 0x0D, 0x1B
 STICK = 16000
 
@@ -55,9 +57,17 @@ def read_controls(xinput, keyboard: Callable[[int], bool]) -> set[str]:
                 held.add("triangle")
             if hasattr(xinput, "right_trigger") and xinput.right_trigger(index) > TRIGGER:
                 held.add("r2")
+            if hasattr(xinput, "left_trigger") and xinput.left_trigger(index) > TRIGGER:
+                held.add("l2")
+            if buttons & BUTTON_LB:
+                held.add("l1")
+            if buttons & BUTTON_RB:
+                held.add("r1")
+            if buttons & BUTTON_BACK:
+                held.add("select")
     for vk, name in ((VK_UP, "up"), (VK_DOWN, "down"), (VK_LEFT, "left"), (VK_RIGHT, "right"),
                      (VK_RETURN, "ok"), (VK_ESCAPE, "back"), (VK_SPACE, "square"), (VK_BACK, "triangle"),
-                     (VK_M, "r2")):
+                     (VK_M, "r2"), (VK_Q, "l1"), (VK_E, "r1"), (VK_S, "select"), (VK_R, "l2")):
         if keyboard(vk):
             held.add(name)
     return held
@@ -102,7 +112,7 @@ class Menu:
         if "down" in pressed:
             self.selected = (self.selected + 1) % self.count
             return "move"
-        for name in ("left", "right", "triangle", "square", "r2"):
+        for name in ("left", "right", "triangle", "square", "r2", "l1", "r1", "l2", "select"):
             if name in pressed:
                 return name
         return None
@@ -250,9 +260,11 @@ def read(splash, xinput, pages: list[dict], keyboard: Callable[[int], bool] = _k
     return None
 
 
-ALBUM_HINTS = [("закрыть", "circle"), ("пауза", "square"), ("открыть", "cross")]
-TRACK_HINTS = [("назад", "circle"), ("пауза", "square"), ("в очередь", "triangle"), ("играть", "cross")]
-QUEUE_HINTS = [("назад", "circle"), ("пауза", "square"), ("убрать", "triangle"), ("играть", "cross")]
+ALBUM_HINTS = [("закрыть", "circle"), ("пауза", "square"), ("открыть", "cross"), ("трек", "l1r1")]
+TRACK_HINTS = [("назад", "circle"), ("пауза", "square"), ("в очередь", "triangle"), ("играть", "cross"),
+               ("трек", "l1r1")]
+QUEUE_HINTS = [("назад", "circle"), ("пауза", "square"), ("убрать", "triangle"), ("играть", "cross"),
+               ("трек", "l1r1")]
 EMPTY_MUSIC = "Положите музыку в папку Music на диске"
 EMPTY_QUEUE = "Пусто: в альбоме △ добавляет трек"
 QUEUE_TITLE = "Моя очередь"
@@ -363,6 +375,18 @@ def _player_menu(splash, xinput, music, title, labels, selected, hints, keyboard
             splash.select(menu.selected)
         elif action == "square":
             music.toggle_pause()
+        elif action == "r1":
+            _play(splash, "move")
+            music.next()
+        elif action == "l1":
+            _play(splash, "move")
+            music.previous()
+        elif action == "select":
+            _play(splash, "move")
+            music.toggle_shuffle()
+        elif action == "l2":
+            _play(splash, "move")
+            music.toggle_repeat()
         elif action in ("ok", "triangle"):
             if action == "ok":
                 _play(splash, "ok")

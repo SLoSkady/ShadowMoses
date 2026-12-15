@@ -94,6 +94,7 @@ SEMILIGHT = ("Bahnschrift SemiLight SemiCondensed", "Bahnschrift", "Segoe UI Sem
 INSERT_DISC = "Вставьте диск, чтобы начать игру"
 MENU_HINTS = [("назад", "circle"), ("выбрать", "cross")]
 PAGE_HINTS = [("назад", "circle"), ("листать", "lr")]
+PILLS = {"r2": ("R2", 34), "l1r1": ("L1  R1", 60)}
 TOAST_TIME = 6.0                                # секунд висит карточка «Сейчас играет»
 PAGE_TEXT = 21                                  # размер текста книжки (в единицах 1280 × 720)
 PAGE_TEXT_COLOR = argb(235, 232, 240, 255)
@@ -671,7 +672,7 @@ class Painter:
     def _player_card(self, g, s, info, alpha, dx) -> None:
         """Справа в плеере: большая обложка, название, альбом, прогресс и время."""
         a = lambda color: _mul_alpha(color, alpha)  # noqa: E731
-        x, y, size = round(820 * s) + dx, round(150 * s), round(300 * s)
+        x, y, size = round(820 * s) + dx, round(128 * s), round(260 * s)
         cover = self._cover(info.get("cover"), size)
         if cover is not None:
             g.blit(cover, x, y, alpha)
@@ -693,6 +694,12 @@ class Painter:
         if info.get("length"):
             g.text(self._clock_text(info["length"]), small, a(HINT_COLOR), x + w - 120 * s, ty + 94 * s, 120 * s,
                    28 * s, gdip.ALIGN_FAR)
+        if "shuffle" in info:  # режимы и кнопки, которыми их переключать
+            on = lambda flag: a(TEXT) if flag else a(HINT_COLOR)  # noqa: E731
+            g.text(f"Перемешать: {'вкл' if info['shuffle'] else 'выкл'}  · SELECT", small, on(info["shuffle"]),
+                   x, ty + 128 * s, w, 26 * s)
+            g.text(f"Повтор трека: {'вкл' if info['repeat_one'] else 'выкл'}  · L2", small,
+                   on(info["repeat_one"]), x, ty + 154 * s, w, 26 * s)
 
     def _toast(self, g, width, s, info, k) -> None:
         """«Сейчас играет»: выезжает справа сверху, как плеер в Death Stranding 2, и уезжает обратно."""
@@ -832,12 +839,13 @@ class Painter:
                     g.line(HINT_COLOR, tip - sx * icon * 0.7, y - icon * 0.8, tip, y, pen)
                     g.line(HINT_COLOR, tip, y, tip - sx * icon * 0.7, y + icon * 0.8, pen)
                 cx -= icon * 0.2
-            elif kind == "r2":
+            elif kind in PILLS:  # кнопки-«таблетки» с подписью: R2, L1 R1
+                label, bw = PILLS[kind]
+                bw *= s
                 small = g.font(SEMILIGHT, 17 * s)
-                bw = 34 * s
                 cx -= bw / 2 - icon
                 g.rounded(cx - bw / 2, y - 11 * s, bw, 22 * s, 6 * s, outline=HINT_COLOR, width=pen * 0.8)
-                g.text("R2", small, HINT_COLOR, cx - bw / 2, y - 11 * s, bw, 22 * s, gdip.ALIGN_CENTER)
+                g.text(label, small, HINT_COLOR, cx - bw / 2, y - 11 * s, bw, 22 * s, gdip.ALIGN_CENTER)
                 cx -= bw / 2 - icon
             else:
                 g.line(HINT_COLOR, cx - icon, y - icon, cx + icon, y + icon, pen)

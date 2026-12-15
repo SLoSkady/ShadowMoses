@@ -25,6 +25,8 @@ log = logging.getLogger(__name__)
 
 EXTENSIONS = {".wav", ".mp3", ".wma", ".m4a"}
 QUEUE_MAX = 10
+RESTART_WINDOW = 3.0  # L1 в первые секунды трека — предыдущий трек, позже — этот трек сначала
+HISTORY = 50
 RECENT = 20  # случайный трек не повторяет столько последних
 IMAGES = (".jpg", ".jpeg", ".png")
 ALBUM_SEP = " — "
@@ -86,6 +88,9 @@ class Mci:
     def play(self) -> None:
         self(f"play {ALIAS}")
 
+    def restart(self) -> None:
+        self(f"play {ALIAS} from 0")
+
     def pause(self) -> None:
         self(f"pause {ALIAS}")
 
@@ -122,6 +127,9 @@ class Music:
         self._queue_done = False    # очередь доиграла — дальше случайные треки
         self._recent: deque = deque(maxlen=RECENT)
         self._rng = random.Random()
+        self.shuffle = True       # после очереди — случайные треки (выкл — по порядку)
+        self.repeat_one = False   # повторять текущий трек
+        self._history: list[int] = []  # что играло, по порядку — для «предыдущего»
         self.current: int | None = None
         self.playing = False   # дорожка открыта и не на паузе
         self.paused = False
@@ -194,7 +202,9 @@ class Music:
             pos = queue.index(after)
             if pos + 1 < len(queue):
                 return queue[pos + 1]
-            self._queue_done = True  # очередь доиграла — дальше случайные
+            self._queue_done = True  # очередь доиграла — дальше случайные (или по порядку)
+        if not self.shuffle and self.tracks:
+            return 0 if after is None else (after + 1) % len(self.tracks)
         return self._random_index(after)
 
     def _random_index(self, after: int | None) -> int | None:
@@ -208,13 +218,56 @@ class Music:
 
     # --- воспроизведение ----------------------------------------------------
 
+    def restart(self) -> None:
+        """Текущий трек сначала."""
+        with self._lock:
+            if self.current is None:
+                return
+            self._mci.volume(self._volume() * MUSIC_LEVEL)
+            self._mci.restart()
+            self.playing, self.paused, self._held = True, False, False
+            self._started = self._clock()
+            self._generation += 1
+
+    def previous(self) -> None:
+        """Как на плеере: если трек играет дольше пары секунд — сначала; иначе — предыдущий."""
+        with self._lock:
+            if self.current is None:
+                return
+            now = self._paused_at if self.paused else self._clock()
+            if now - self._started > RESTART_WINDOW:
+                self.restart()
+                return
+            if len(self._history) >= 2:
+                self._history.pop()                  # текущий
+                self._play(self._history.pop(), remember=True)
+            else:
+                self._play((self.current - 1) % len(self.tracks))
+
+    def toggle_shuffle(self) -> None:
+        with self._lock:
+            self.shuffle = not self.shuffle
+            self._save_state()
+
+    def toggle_repeat(self) -> None:
+        with self._lock:
+            self.repeat_one = not self.repeat_one
+            self._save_state()
+
+    def _advance(self) -> None:
+        """Трек доиграл сам: повтор или следующий."""
+        if self.repeat_one and self.current is not None:
+            self.restart()
+        else:
+            self.next()
+
     def play(self, index: int) -> bool:
         """Включить трек (выбрали в плеере): очередь после него играет заново."""
         with self._lock:
             self._queue_done = False
             return self._play(index)
 
-    def _play(self, index: int) -> bool:
+    def _play(self, index: int, remember: bool = True) -> bool:
         with self._lock:
             if not (0 <= index < len(self.tracks)):
                 return False
@@ -230,6 +283,8 @@ class Music:
             self._held = False
             self._last = self.tracks[index].name
             self._recent.append(self._last)
+            if remember:
+                self._history = (self._history + [index])[-HISTORY:]
             self._save_state()
             log.info("Музыка: %s", title_of(self.tracks[index]))
             self._ensure_thread()
@@ -300,7 +355,7 @@ class Music:
                 elapsed = min(elapsed, self._length)
             return {"title": title_of(track), "album": album_of(track), "cover": cover_of(track),
                     "elapsed": elapsed, "length": self._length, "paused": self.paused,
-                    "announce": self._announce}
+                    "announce": self._announce, "shuffle": self.shuffle, "repeat_one": self.repeat_one}
 
     def label(self) -> str:
         if self.current is None:
@@ -352,7 +407,7 @@ class Music:
         while not self._stop.wait(self._poll):
             with self._lock:
                 if self.playing and self._mci.mode() == "stopped":
-                    self.next()
+                    self._advance()
 
     def close(self) -> None:
         self._stop.set()
@@ -368,6 +423,8 @@ class Music:
             self.queue = [str(n) for n in raw.get("queue", [])][:QUEUE_MAX]
             self._resume_wanted = bool(raw.get("on", False))
             self._last = raw.get("last")
+            self.shuffle = bool(raw.get("shuffle", True))
+            self.repeat_one = bool(raw.get("repeat_one", False))
         except (OSError, ValueError, AttributeError) as e:
             log.warning("Не прочитать %s: %s", self.state_file, e)
 
@@ -376,7 +433,8 @@ class Music:
             return
         try:
             self.state_file.write_text(json.dumps({"queue": self.queue, "on": self._resume_wanted,
-                                                   "last": self._last}, ensure_ascii=False, indent=2),
+                                                   "last": self._last, "shuffle": self.shuffle,
+                                                   "repeat_one": self.repeat_one}, ensure_ascii=False, indent=2),
                                        encoding="utf-8")
         except OSError as e:
             log.warning("Не сохранить %s: %s", self.state_file, e)
