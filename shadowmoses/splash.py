@@ -989,6 +989,7 @@ class Splash:
         self._intro: FrameDecoder | None = None  # идёт заставка при включении
         self._intro_end = 0.0
         self._intro_hiding = False
+        self._intro_then = None
         self.volume = 1.0   # громкость звуков меню — та же, что у игр (0…1)
         self._sounds: dict = {}
         self._painter = Painter(self.theme)
@@ -1031,9 +1032,10 @@ class Splash:
 
     # --- можно вызывать из любого потока -----------------------------------
 
-    def play_intro(self, wait: float = 2.0) -> bool:
+    def play_intro(self, wait: float = 2.0, then=None) -> bool:
         """Заставка при включении консоли (кадры theme/intro, звук theme/intro.wav). Вызывать не из
-        главного потока: сначала ждёт, пока распакуются первые кадры. False — заставки нет."""
+        главного потока: сначала ждёт, пока распакуются первые кадры. False — заставки нет.
+        then() — что сделать, когда заставка доиграла (например, открыть меню); без него окно гаснет."""
         if not self.hwnd or not self.theme.intro:
             return False
         width, height = user32.GetSystemMetrics(SM_CXSCREEN), user32.GetSystemMetrics(SM_CYSCREEN)
@@ -1050,6 +1052,7 @@ class Splash:
             self._intro = decoder
             self._intro_end = decoder.started + len(self.theme.intro) / INTRO_FPS
             self._intro_hiding = False
+            self._intro_then = then
         sound = self._sound("intro", self.volume)
         if sound is not None and not self.muted:
             winmm.PlaySoundW(ctypes.addressof(sound), None, SND_ASYNC | SND_NODEFAULT | SND_MEMORY)
@@ -1310,7 +1313,12 @@ class Splash:
                 if now >= intro_end and not hiding:
                     with self._lock:
                         self._intro_hiding = True
-                    user32.PostMessageW(self.hwnd, WM_SPLASH_HIDE, 0, 0)
+                        then, self._intro_then = self._intro_then, None
+                    if then is not None:
+                        # дальше — меню: окно не гаснет, последний кадр держится, пока меню его не сменит
+                        threading.Thread(target=then, name="intro-then", daemon=True).start()
+                    else:
+                        user32.PostMessageW(self.hwnd, WM_SPLASH_HIDE, 0, 0)
                 frame = intro.get(min(now, intro_end - 1 / INTRO_FPS))
                 if frame is None:
                     return buffer

@@ -281,7 +281,15 @@ def main(argv: list[str] | None = None) -> int:
             emulators.use_splash(splash)
             if prefs.settings.intro and not args.resume and not args.dry_run:
                 # консоль «включилась» (SSD подключили или компьютер загрузился) — заставка
-                threading.Thread(target=splash.play_intro, name="intro", daemon=True).start()
+                def after_intro() -> None:
+                    # после заставки — главное меню (если игра уже идёт, её не трогаем)
+                    if console.session is None:
+                        console.post(OpenHome("заставка"))
+                    else:
+                        splash.hide()
+
+                threading.Thread(target=splash.play_intro, kwargs={"then": after_intro}, name="intro",
+                                 daemon=True).start()
         tray.run()
     finally:
         log.info("Выход (код %d)", exit_code)
