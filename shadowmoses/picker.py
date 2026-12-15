@@ -173,7 +173,8 @@ def choose(splash, xinput, title: str, items: list[str], timeout: float = 120.0,
            keyboard: Callable[[int], bool] = _keyboard, clock: Callable[[], float] = time.monotonic,
            sleep: Callable[[float], None] = time.sleep, hide: bool = True, sound: str | None = "open",
            adjust: Callable[[int, int], list[str]] | None = None,
-           music: Callable[[], int | None] | None = None, busy: Callable[[], bool] = lambda: False) -> int | None:
+           music: Callable[[], int | None] | None = None, busy: Callable[[], bool] = lambda: False,
+           descriptions: list[str] | None = None) -> int | None:
     """Показать меню и дождаться выбора.
 
     Номер пункта; None — «назад» или никто ничего не выбрал; CANCELLED — меню закрыли снаружи.
@@ -192,7 +193,7 @@ def choose(splash, xinput, title: str, items: list[str], timeout: float = 120.0,
     _active.set()
     hints = list(ADJUST_HINTS if adjust else MENU_HINTS) + ([MUSIC_HINT] if music else [])
     hint = ADJUST_HINT if adjust else HINT
-    splash.show_menu(title, items, menu.selected, hint, hints)
+    splash.show_menu(title, items, menu.selected, hint, hints, "", False, descriptions)
     if sound:
         _play(splash, sound)
     log.info("Меню «%s»: %s", title or "главное", ", ".join(items))
@@ -208,7 +209,7 @@ def choose(splash, xinput, title: str, items: list[str], timeout: float = 120.0,
             if action == "r2" and music is not None:
                 if music() == CANCELLED:
                     return CANCELLED
-                splash.show_menu(title, items, menu.selected, hint, hints)  # обратно в меню
+                splash.show_menu(title, items, menu.selected, hint, hints, "", False, descriptions)  # обратно в меню
                 menu.forget(read_controls(xinput, keyboard))
                 continue
             if adjust is not None and action in ("ok", "left", "right"):

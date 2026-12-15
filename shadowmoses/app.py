@@ -121,7 +121,8 @@ def main(argv: list[str] | None = None) -> int:
             music.on_menu_open()
         return picker.choose(splash, xinput, title, items, hide=False, adjust=adjust,
                              sound="open" if first else None,
-                             music=lambda: picker.player(splash, xinput, music), busy=lambda: music.playing)
+                             music=lambda: picker.player(splash, xinput, music), busy=lambda: music.playing,
+                             descriptions=console.describe(title, items))
 
     def close_menu() -> None:
         splash.hide_menu()

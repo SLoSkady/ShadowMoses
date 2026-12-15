@@ -492,6 +492,8 @@ class Screen:
         self.layer: DibImage | None = None
         self.size = (0, 0)
         self.highlight_y: float | None = None  # где сейчас рамка выбора (плавно едет к пункту)
+        self.desc_sel: int | None = None        # к какому пункту сейчас показана подсказка
+        self.desc_since = 0.0
         self.lock = threading.Lock()  # слой могут рисовать два потока: заранее и при отрисовке
 
     @property
@@ -852,6 +854,22 @@ class Painter:
                 g.line(HINT_COLOR, cx - icon, y + icon, cx + icon, y - icon, pen)
             x = cx - icon - 36 * s
 
+    def _description(self, g, width, height, s, screen, now, alpha, dx) -> None:
+        """Подсказка к выбранному пункту — над «Вставьте диск» (или внизу, если этой строки нет)."""
+        state = screen.state
+        texts, selected = state.get("descriptions") or [], state.get("selected", 0)
+        if selected >= len(texts) or not texts[selected]:
+            screen.desc_sel = None
+            return
+        if screen.desc_sel != selected:
+            screen.desc_sel, screen.desc_since = selected, now
+        k = ease((now - screen.desc_since) / DESC_FADE) * alpha
+        bottom_line = not state.get("title") or state.get("note")
+        y = height - (132 if bottom_line else 90) * s
+        w = width * 0.58
+        text = texts[selected]
+        g.text(text, self._fit(g, text, LIGHT, 26 * s, w), _mul_alpha(DESC_COLOR, k), 80 * s + dx, y, w, 50 * s)
+
     def _page_layer(self, g, width, height, state) -> None:
         """Страница книжки (reader.py): глава слева, картинки справа, номер страницы внизу."""
         s = scale(width, height)
@@ -955,6 +973,7 @@ class Painter:
             near = max(0.0, 1 - abs(y - top) / max(1.0, bottom - top))
             g.text(items[selected], self._fit(g, items[selected], LIGHT, 40 * s, box), a(_mul_alpha(TEXT, near)),
                    left + 30 * s + dx, top, box, bottom - top)
+            self._description(g, width, height, s, screen, now, alpha, dx)
             return
         if screen.is_page:
             return
@@ -967,6 +986,10 @@ class Painter:
                 k = 0.5 + 0.5 * math.cos(2 * math.pi * (t * 1.2 - i / 3))
                 g.ellipse(a(argb(round(80 + 175 * k), 170, 205, 255)), width / 2 + (i - 1) * 24 * s + dx,
                           top + 170 * s, 5 * s)
+
+
+DESC_FADE = 0.3   # подсказка к пункту проявляется при смене выбора
+DESC_COLOR = argb(215, 225, 235, 255)
 
 
 def _mul_alpha(color: int, k: float) -> int:
@@ -1072,12 +1095,13 @@ class Splash:
             user32.PostMessageW(self.hwnd, WM_SPLASH_SHOW, 0, 0)
 
     def show_menu(self, title: str, items: list[str], selected: int, hint: str = "",
-                  hints: list | None = None, note: str = "", player: bool = False) -> None:
+                  hints: list | None = None, note: str = "", player: bool = False,
+                  descriptions: list[str] | None = None) -> None:
         """Меню (главное по RESET или выбор игры сборника). Пока оно открыто, окно само не прячется.
         hints — подсказки кнопок внизу справа [(слово, значок)], note — строка внизу слева."""
         if self.hwnd:
             self._set_state({"title": title, "subtitle": hint, "items": list(items), "selected": selected,
-                             "hints": hints, "note": note, "player": player})
+                             "hints": hints, "note": note, "player": player, "descriptions": descriptions})
             user32.PostMessageW(self.hwnd, WM_SPLASH_SHOW, 1, 0)
 
     def show_page(self, page: dict, pos: str, direction: int = 1) -> None:

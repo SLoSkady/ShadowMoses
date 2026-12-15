@@ -45,7 +45,7 @@ class FakeSplash:
     def show_page(self, page, pos, direction):
         self.pages.append((pos, direction))
 
-    def show_menu(self, title, items, selected, hint="", hints=None, note="", player=False):
+    def show_menu(self, title, items, selected, hint="", hints=None, note="", player=False, descriptions=None):
         self._state = {"title": title, "player": player}
         self.menus.append((title, list(items), selected, note))
 
