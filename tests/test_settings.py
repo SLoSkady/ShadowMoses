@@ -86,7 +86,7 @@ class EmulatorSettingsTests(unittest.TestCase):
 
     def test_pcsx2(self):
         v = self.values(Pcsx2(self.layout), Settings(volume=60, screen="wide", resolution="native"))
-        self.assertEqual(v[("SPU2/Output", "StandardVolume")], 60)
+        self.assertEqual(v[("SPU2/Output", "StandardVolume")], 100)  # громкость — в микшере Windows
         self.assertEqual(v[("EmuCore/GS", "upscale_multiplier")], 1)
         self.assertTrue(v[("EmuCore", "EnableWideScreenPatches")])
         self.assertEqual(v[("EmuCore/GS", "AspectRatio")], "Auto 4:3/3:2")
@@ -97,7 +97,7 @@ class EmulatorSettingsTests(unittest.TestCase):
 
     def test_duckstation(self):
         v = self.values(DuckStation(self.layout), Settings(volume=40, screen="stretch", resolution="1440"))
-        self.assertEqual(v[("Audio", "OutputVolume")], 40)
+        self.assertEqual(v[("Audio", "OutputVolume")], 100)
         self.assertEqual(v[("Display", "AspectRatio")], "Stretch To Fill")
         self.assertEqual(v[("GPU", "ResolutionScale")], 6)
 

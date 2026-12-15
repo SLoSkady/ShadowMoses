@@ -319,7 +319,7 @@ class Pcsx2(Emulator):
         return [
             ("Filenames", "BIOS", find_bios(self.folder / "bios")),
             ("EmuCore/GS", "upscale_multiplier", upscale(448, limit=6, screen=prefs.screen_height())),  # ~448 строк
-            ("SPU2/Output", "StandardVolume", prefs.volume),
+            ("SPU2/Output", "StandardVolume", 100),  # громкость — в микшере Windows (console: game_volume)
             # «широкий»: патчи широкого экрана из PCSX2 (и наши для русских версий в patches\) сами
             # переключают картинку в 16:9; у игр без патча остаётся 4:3
             ("EmuCore", "EnableWideScreenPatches", prefs.screen == "wide"),
@@ -391,7 +391,7 @@ class DuckStation(Emulator):
         return [
             ("BIOS", "PathNTSCU", bios), ("BIOS", "PathNTSCJ", bios), ("BIOS", "PathPAL", bios),
             ("GPU", "ResolutionScale", upscale(240, limit=8, screen=prefs.screen_height())),  # ~240 строк
-            ("Audio", "OutputVolume", prefs.volume),
+            ("Audio", "OutputVolume", 100),  # громкость — в микшере Windows
             ("Display", "AspectRatio", "Stretch To Fill" if prefs.screen == "stretch" else "Auto (Game Native)"),
         ]
 

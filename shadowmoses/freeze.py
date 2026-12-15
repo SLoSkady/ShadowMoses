@@ -1,4 +1,5 @@
 """Пауза ПК-игр: «заморозить» процесс игры (и его дочерние) и выключить его звук в микшере Windows.
+Здесь же — громкость игры в микшере (set_volume): так она меняется сразу, даже посреди игры.
 
 У ПК-игр нет клавиши паузы, которую можно нажать за них. Поэтому, пока открыто меню RESET,
 все потоки игры приостановлены (NtSuspendProcess), а её звук выключен — иначе застрявший
@@ -178,6 +179,23 @@ def set_mute(pids: list[int], mute: bool) -> list[int]:
         finally:
             _release(volume)
     return changed
+
+
+def set_volume(pids: list[int], level: float) -> int:
+    """Громкость звука этих процессов в микшере Windows (0…1). Возвращает, скольким сессиям её поставили
+    (0 — игра ещё не начала играть звук: сессии появляются с первым звуком)."""
+    level = max(0.0, min(1.0, level))
+    done = 0
+    for pid, volume in _sessions():
+        try:
+            if pid in pids:
+                _call(volume, 3, ctypes.c_float(level), None, argtypes=(ctypes.c_float, ctypes.c_void_p))
+                done += 1
+        except OSError as e:
+            log.debug("Громкость процесса %s: %s", pid, e)
+        finally:
+            _release(volume)
+    return done
 
 
 class Freezer:

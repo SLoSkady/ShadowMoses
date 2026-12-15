@@ -7,6 +7,7 @@ import logging
 import os
 import sys
 import threading
+import time
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
 
@@ -124,6 +125,36 @@ def main(argv: list[str] | None = None) -> int:
                              music=lambda: picker.player(splash, xinput, music), busy=lambda: music.playing,
                              descriptions=console.describe(title, items))
 
+    def game_volume(session, follow: float = 30.0) -> None:
+        """Громкость из настроек — звуку идущей игры, в микшере Windows: меняется сразу, даже посреди игры.
+        Звук у игры появляется не сразу (и бывает, что заново после загрузки), поэтому первые follow
+        секунд громкость ставится раз в секунду."""
+        process = getattr(session, "process", None) if session else None
+        pid = getattr(process, "pid", None)
+        if not pid or args.dry_run:
+            return
+
+        def run() -> None:
+            from . import freeze
+            deadline = time.monotonic() + follow
+            while True:
+                if process.poll() is not None:
+                    return
+                try:
+                    freeze.set_volume(freeze.process_tree(pid), prefs.settings.volume / 100)
+                except OSError as e:
+                    log.debug("Громкость игры: %s", e)
+                if time.monotonic() >= deadline:
+                    return
+                time.sleep(1.0)
+
+        threading.Thread(target=run, name="game-volume", daemon=True).start()
+
+    def settings_changed(s) -> None:
+        apply_menu_sound(splash, s)
+        music.apply_volume()
+        game_volume(console.session, follow=0.0)  # игра идёт — громкость меняется сразу
+
     def close_menu() -> None:
         splash.hide_menu()
         music.on_menu_close()
@@ -159,7 +190,8 @@ def main(argv: list[str] | None = None) -> int:
         on_game_closed=lambda: None if splash.showing_menu else music.on_menu_close(),
         snapshots=None if args.dry_run else SnapshotStore(layout.runtime / "snapshots.json"),
         settings=prefs,
-        on_settings_changed=lambda s: (apply_menu_sound(splash, s), music.apply_volume()),
+        on_settings_changed=settings_changed,
+        on_game_started=game_volume,
         store=store,
         home_ports=PadPorts(layout.pad_sockets, present=xinput.connected if xinput else (lambda: [0])).home,
     )

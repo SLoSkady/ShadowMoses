@@ -209,6 +209,7 @@ class Console:
         wait_release: Callable[[], None] = lambda: None,
         on_game_closed: Callable[[], None] = lambda: None,
         snapshots: SnapshotStore | None = None,
+        on_game_started: Callable[[Session], None] = lambda session: None,
     ):
         self._library = library
         self._emulators = emulators
@@ -227,6 +228,7 @@ class Console:
         self._wait_release = wait_release  # дождаться, пока отпустят кнопки, — чтобы ✕ не дошёл до игры
         self._on_game_closed = on_game_closed  # игра закрылась сама или из меню значка в трее (не из меню консоли)
         self._snapshots = snapshots  # «Продолжить с места»: момент, сохранённый эмулятором при закрытии
+        self._on_game_started = on_game_started  # игра запустилась: например, выставить ей громкость
         self._store = store
         self._home_ports = home_ports  # какой геймпад в каком порту — по гнёздам на корпусе (padports.py)
         self._queue: queue.Queue = queue.Queue()
@@ -277,6 +279,7 @@ class Console:
         log.info("Игра %s уже идёт (%s, pid %s) — беру её под контроль", game.title, emulator.name, record["pid"])
         self._set_session(Session(next(self._ids), game, boot, disc, emulator, process, ports, home))
         self._watch_process(self._session)
+        self._on_game_started(self._session)
         return True
 
     def known_disc(self) -> tuple[str, Game, Disc] | None:
@@ -507,9 +510,10 @@ class Console:
         return poll is None or poll() is None
 
     def game_menu_items(self, session: Session) -> list[tuple[str, str]]:
-        items = [(GAME_RESUME, f"Продолжить: {session.game.title}"), (GAME_EXIT, "Выйти из игры")]
+        items = [(GAME_RESUME, f"Продолжить: {session.game.title}")]
         if self._settings is not None:
             items.append((HOME_SETTINGS, "Настройки"))
+        items.append((GAME_EXIT, "Выйти из игры"))  # внизу: дальше всего от «Продолжить»
         return items
 
     def _game_menu(self, session: Session, source: str) -> None:
@@ -600,6 +604,7 @@ class Console:
             next(self._ids), session.game, session.disc, session.disc, emulator, process, ports, session.home
         ))
         self._watch_process(self._session)
+        self._on_game_started(self._session)
         self.notify(session.game.title, note, "info")
 
     # --- запуск и остановка --------------------------------------------------
@@ -654,6 +659,7 @@ class Console:
             return  # ПК-игру запустил Steam/ярлык — следить за ней не можем
         self._set_session(Session(next(self._ids), game, disc, disc, emulator, process, home, home))
         self._watch_process(self._session)
+        self._on_game_started(self._session)
 
     def _ask_snapshot(self, game: Game):
         """Есть сохранённый момент игры — спросить, продолжить ли с него.
