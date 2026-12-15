@@ -170,10 +170,11 @@ def main(argv: list[str] | None = None) -> int:
         picker.cancel_active()  # вставили диск, пока открыто меню, — закрываем меню, играем диск
         console.post(DiscInserted(drive.drive, drive.label))
 
-    def on_reset() -> None:
-        # RESET при открытом меню закрывает меню; иначе — выход из игры (если идёт) и главное меню
+    def on_reset(source: str = "кнопка RESET") -> None:
+        # RESET при открытом меню закрывает меню (из меню поверх игры — обратно в игру);
+        # иначе — пауза и меню поверх игры (или главное меню, если игры нет)
         if not picker.cancel_active():
-            console.post(OpenHome("кнопка RESET"))
+            console.post(OpenHome(source))
 
     watcher = DriveWatcher(
         on_insert=on_insert,
@@ -182,7 +183,7 @@ def main(argv: list[str] | None = None) -> int:
     combo = ComboWatcher(
         xinput.buttons if xinput else None,
         is_active=lambda: console.is_running,
-        on_combo=lambda: console.post(ExitRequested("геймпад: SELECT + START")),
+        on_combo=lambda: on_reset("геймпад: SELECT + START"),  # то же, что RESET: пауза и меню, не выход
     )
 
     def can_swap_ports() -> bool:

@@ -225,7 +225,7 @@ class Console:
         self._read = read  # книжка из «Бонуса» (бэкстейдж): None — назад, CANCELLED — меню закрыли
         self._leave_menu = leave_menu or hide_menu  # убрать меню, возвращаясь в игру (музыка играет дальше)
         self._wait_release = wait_release  # дождаться, пока отпустят кнопки, — чтобы ✕ не дошёл до игры
-        self._on_game_closed = on_game_closed  # игра закрылась сама или SELECT + START (не из меню)
+        self._on_game_closed = on_game_closed  # игра закрылась сама или из меню значка в трее (не из меню консоли)
         self._snapshots = snapshots  # «Продолжить с места»: момент, сохранённый эмулятором при закрытии
         self._store = store
         self._home_ports = home_ports  # какой геймпад в каком порту — по гнёздам на корпусе (padports.py)
