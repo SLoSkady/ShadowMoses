@@ -36,6 +36,13 @@ class XINPUT_STATE(ctypes.Structure):
     _fields_ = [("dwPacketNumber", wt.DWORD), ("Gamepad", XINPUT_GAMEPAD)]
 
 
+class XINPUT_BATTERY_INFORMATION(ctypes.Structure):
+    _fields_ = [("BatteryType", ctypes.c_ubyte), ("BatteryLevel", ctypes.c_ubyte)]
+
+
+BATTERY_TYPE_DISCONNECTED, BATTERY_TYPE_WIRED, BATTERY_TYPE_UNKNOWN = 0x00, 0x01, 0xFF
+
+
 class XInput:
     """Чтение геймпадов через XInput. Работает, даже когда окно игры активно, а мы в фоне."""
 
@@ -43,6 +50,10 @@ class XInput:
         self._get_state = dll.XInputGetState
         self._get_state.argtypes = [wt.DWORD, ctypes.POINTER(XINPUT_STATE)]
         self._get_state.restype = wt.DWORD
+        self._battery = getattr(dll, "XInputGetBatteryInformation", None)  # есть только в xinput1_4
+        if self._battery is not None:
+            self._battery.argtypes = [wt.DWORD, ctypes.c_ubyte, ctypes.POINTER(XINPUT_BATTERY_INFORMATION)]
+            self._battery.restype = wt.DWORD
 
     @classmethod
     def load(cls) -> "XInput | None":
@@ -92,6 +103,17 @@ class XInput:
     def connected(self) -> list[int]:
         """Номера подключённых геймпадов (0–3)."""
         return [i for i in range(MAX_PADS) if self.buttons(i) is not None]
+
+    def battery(self, index: int) -> int | None:
+        """Заряд беспроводного геймпада 0…3 (пусто, мало, средне, полно); None — проводной или неизвестно."""
+        if self._battery is None:
+            return None
+        info = XINPUT_BATTERY_INFORMATION()
+        if self._battery(index, 0, ctypes.byref(info)) != 0:
+            return None
+        if info.BatteryType in (BATTERY_TYPE_DISCONNECTED, BATTERY_TYPE_WIRED, BATTERY_TYPE_UNKNOWN):
+            return None
+        return int(info.BatteryLevel)
 
 
 class ComboWatcher(threading.Thread):

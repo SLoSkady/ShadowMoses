@@ -75,6 +75,19 @@ def read_controls(xinput, keyboard: Callable[[int], bool]) -> set[str]:
     return held
 
 
+class POINT(ctypes.Structure):
+    _fields_ = [("x", ctypes.c_long), ("y", ctypes.c_long)]
+
+
+def _cursor() -> tuple[int, int]:
+    pt = POINT()
+    ctypes.windll.user32.GetCursorPos(ctypes.byref(pt))
+    return pt.x, pt.y
+
+
+IDLE = 120.0  # столько секунд без нажатий — и в меню включается заставка простоя
+
+
 def _keyboard(vk: int) -> bool:
     if BLOCK.active:  # меню перехватывает клавиатуру — зажатые клавиши знает только перехват
         return BLOCK.is_down(vk)
@@ -190,7 +203,8 @@ def choose(splash, xinput, title: str, items: list[str], timeout: float = 120.0,
            sleep: Callable[[float], None] = time.sleep, hide: bool = True, sound: str | None = "open",
            adjust: Callable[[int, int], list[str]] | None = None,
            music: Callable[[], int | None] | None = None, busy: Callable[[], bool] = lambda: False,
-           descriptions: list[str] | None = None) -> int | None:
+           descriptions: list[str] | None = None, hints: list | None = None,
+           cursor_pos: Callable[[], tuple[int, int]] = _cursor) -> int | None:
     """Показать меню и дождаться выбора.
 
     Номер пункта; None — «назад» или никто ничего не выбрал; CANCELLED — меню закрыли снаружи.
@@ -208,15 +222,17 @@ def choose(splash, xinput, title: str, items: list[str], timeout: float = 120.0,
     _cancel.clear()
     _refresh.clear()
     _active.set()
-    hints = list(ADJUST_HINTS if adjust else MENU_HINTS) + ([MUSIC_HINT] if music else [])
+    hints = list(hints or (ADJUST_HINTS if adjust else MENU_HINTS)) + ([MUSIC_HINT] if music else [])
     hint = ADJUST_HINT if adjust else HINT
     splash.show_menu(title, items, menu.selected, hint, hints, "", False, descriptions)
     if sound:
         _play(splash, sound)
     log.info("Меню «%s»: %s", title or "главное", ", ".join(items))
     deadline = clock() + timeout
+    saver = hasattr(splash, "screensaver")  # есть заставка простоя — меню само не закрывается
+    idle_since, cursor = clock(), cursor_pos() if saver else None
     try:
-        while clock() < deadline or busy():
+        while clock() < deadline or busy() or saver:
             if _cancel.is_set():
                 log.info("Меню закрыто снаружи")
                 return CANCELLED
@@ -237,6 +253,16 @@ def choose(splash, xinput, title: str, items: list[str], timeout: float = 120.0,
                     if added:
                         _play(splash, "move")
             action = menu.feed(read_controls(xinput, keyboard))
+            if saver:
+                moved = cursor_pos()
+                if action is not None or moved != cursor:
+                    cursor, idle_since = moved, clock()
+                    if splash.screensaver_on:
+                        splash.screensaver(False)  # проснулись: это нажатие только будит меню
+                        sleep(0.04)
+                        continue
+                elif not splash.screensaver_on and clock() - idle_since > IDLE:
+                    splash.screensaver(True)
             if action is not None:
                 deadline = clock() + timeout
             if action == "r2" and music is not None:
@@ -246,7 +272,14 @@ def choose(splash, xinput, title: str, items: list[str], timeout: float = 120.0,
                 menu.forget(read_controls(xinput, keyboard))
                 continue
             if adjust is not None and action in ("ok", "left", "right"):
-                items = adjust(menu.selected, {"left": -1, "right": 1, "ok": 0}[action])
+                new = adjust(menu.selected, {"left": -1, "right": 1, "ok": 0}[action])
+                if new is None:  # пункт без значения (например, «Об этой консоли»): ✕ его открывает
+                    if action == "ok":
+                        log.info("Выбрано: %s", items[menu.selected])
+                        _play(splash, "ok")
+                        return menu.selected
+                    continue
+                items = new
                 log.info("Настройка: %s", items[menu.selected])
                 _play(splash, "move")
                 splash.update_items(items)
@@ -283,7 +316,7 @@ def read(splash, xinput, pages: list[dict], keyboard: Callable[[int], bool] = _k
     index = 0
 
     def show(direction: int) -> None:
-        splash.show_page(pages[index], f"{index + 1} / {len(pages)}", direction)
+        splash.show_page(pages[index], f"{index + 1} / {len(pages)}" if len(pages) > 1 else "", direction)
 
     show(1)
     deadline = clock() + timeout

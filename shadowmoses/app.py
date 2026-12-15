@@ -24,6 +24,7 @@ from .paths import Layout, RootMonitor, RootNotFound, find_root
 from .music import Music
 from .reader import ReaderError
 from .settings import SettingsStore
+from .stats import StatsStore
 from .splash import Splash
 from .tray import TrayWindow
 
@@ -72,6 +73,14 @@ def setup_logging(folder: Path, debug: bool) -> Path:
 
 
 
+def tracks_word(n: int) -> str:
+    if n % 10 == 1 and n % 100 != 11:
+        return "трек"
+    if n % 10 in (2, 3, 4) and n % 100 not in (12, 13, 14):
+        return "трека"
+    return "треков"
+
+
 def apply_menu_sound(splash, settings) -> None:
     """Звуки меню: вкл/выкл и громкость — та же, что у игр."""
     splash.muted = not settings.menu_sounds
@@ -108,13 +117,14 @@ def main(argv: list[str] | None = None) -> int:
 
     emulators = Emulators(layout, dry_run=args.dry_run)
     prefs = SettingsStore(None if args.dry_run else layout.system / "settings.json")
+    console_stats = StatsStore(None if args.dry_run else layout.system / "stats.json")
     emulators.use_settings(lambda: prefs.settings)
     emulators.prepare_all()
     # плеер в меню (R2): играет, только пока меню открыто
     music = Music(layout.music, None if args.dry_run else layout.system / "music.json",
                   volume=lambda: prefs.settings.volume / 100)
 
-    def open_menu(title, items, adjust=None):
+    def open_menu(title, items, adjust=None, hints=None):
         if not splash.hwnd:
             return None
         first = not splash.showing_menu  # звук открытия и музыка — только у первого экрана меню
@@ -123,7 +133,7 @@ def main(argv: list[str] | None = None) -> int:
         return picker.choose(splash, xinput, title, items, hide=False, adjust=adjust,
                              sound="open" if first else None,
                              music=lambda: picker.player(splash, xinput, music), busy=lambda: music.playing,
-                             descriptions=console.describe(title, items))
+                             descriptions=console.describe(title, items), hints=hints)
 
     def game_volume(session, follow: float = 30.0) -> None:
         """Громкость из настроек — звуку идущей игры, в микшере Windows: меняется сразу, даже посреди игры.
@@ -159,6 +169,29 @@ def main(argv: list[str] | None = None) -> int:
         splash.hide_menu()
         music.on_menu_close()
 
+    def show_about() -> int | None:
+        """«Об этой консоли»: строки из System/about.json (если есть) и сведения о самой консоли."""
+        import json
+        from .stats import duration
+        lines, title = [], APP_NAME
+        about_file = layout.system / "about.json"
+        if about_file.is_file():
+            try:
+                raw = json.loads(about_file.read_text(encoding="utf-8-sig"))
+                title = raw.get("title") or title
+                lines = [str(x) for x in raw.get("lines", [])]
+            except (OSError, ValueError) as e:
+                log.warning("Не прочитать %s: %s", about_file, e)
+        music.rescan()
+        lines += [
+            f"Программа {APP_NAME} {__version__}",
+            f"Игр в библиотеке: {len(library.games)}  · музыка: {len(music.tracks)} {tracks_word(len(music.tracks))}",
+            f"Сыграно всего: {duration(console_stats.total())}",
+        ]
+        page = {"kind": "text", "heading": title, "cont": False, "paras": lines, "images": [],
+                "hints": [("назад", "circle")]}
+        return picker.read(splash, xinput, [page])
+
     def read_document(game) -> int | None:
         try:
             pages = splash.paginate(reader.load(game.document))
@@ -171,6 +204,7 @@ def main(argv: list[str] | None = None) -> int:
     # какая игра запущена — чтобы после перезапуска программы снова взять её под контроль
     store = None if args.dry_run else SessionStore(layout.runtime / "session.json", winapi.process_started)
     xinput = XInput.load()
+    pad_ports = PadPorts(layout.pad_sockets, present=xinput.connected if xinput else (lambda: [0]))
     console = Console(
         library,
         emulators,
@@ -189,11 +223,13 @@ def main(argv: list[str] | None = None) -> int:
         wait_release=lambda: picker.wait_release(xinput),
         on_game_closed=lambda: None if splash.showing_menu else music.on_menu_close(),
         snapshots=None if args.dry_run else SnapshotStore(layout.runtime / "snapshots.json"),
+        stats=console_stats,
+        about=show_about,
         settings=prefs,
         on_settings_changed=settings_changed,
         on_game_started=game_volume,
         store=store,
-        home_ports=PadPorts(layout.pad_sockets, present=xinput.connected if xinput else (lambda: [0])).home,
+        home_ports=pad_ports.home,
     )
     record = store.load() if store else None
     if record is not None:
@@ -306,6 +342,23 @@ def main(argv: list[str] | None = None) -> int:
     splash = Splash(layout.theme)
     apply_menu_sound(splash, prefs.settings)
     splash.set_music(music.now_playing)
+    status_cache = {"at": 0.0, "value": None}
+
+    def status() -> dict:
+        """Часы и геймпады для строки состояния (опрос геймпадов — не чаще раза в секунду)."""
+        now = time.monotonic()
+        if now - status_cache["at"] > 1.0 or status_cache["value"] is None:
+            pads = []
+            if xinput is not None:
+                present = set(xinput.connected())
+                for player, device in enumerate(pad_ports.home(), start=1):
+                    if device is not None and device in present:
+                        pads.append((player, xinput.battery(device)))
+            status_cache["value"] = {"time": time.strftime("%H:%M"), "pads": pads}
+            status_cache["at"] = now
+        return status_cache["value"]
+
+    splash.set_status(status)
 
     console.start()
     watcher.start()

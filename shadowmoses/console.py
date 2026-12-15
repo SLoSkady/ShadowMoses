@@ -20,6 +20,7 @@ from .emulators import NORMAL_PORTS, Emulator, LaunchError, Ports
 from . import settings as prefs_menu
 from .library import BonusFolder, Disc, Game, Library
 from .settings import Settings, SettingsStore
+from .stats import StatsStore, duration
 
 log = logging.getLogger(__name__)
 
@@ -78,10 +79,17 @@ class OpenHome:
 PS2_SYSTEM = Game(id="ps2_bios", title="Системное меню PS2", platform="ps2", discs=(Disc(label="", number=1),))
 
 HOME_PLAY, HOME_BONUS, HOME_BIOS, HOME_SETTINGS, HOME_CLOSE = "play", "bonus", "bios", "settings", "close"
+HOME_STATS = "stats"
+STATS_TITLE = "Статистика"
+ABOUT_TITLE = "Об этой консоли"
+CANCELLED_MENU = -1  # как picker.CANCELLED: меню закрыли снаружи (RESET)
+STATS_EMPTY = "Пока ничего не сыграно"
+STATS_HINTS = [("назад", "circle"), ("обнулить", "cross")]
 GAME_RESUME, GAME_EXIT = "resume", "exit"
 CONFIRM_NO = "Нет, вернуться"
 CONFIRM_EXIT = "Да, выйти из игры"
 CONFIRM_CLOSE = "Да, закрыть меню"
+CONFIRM_RESET = "Да, обнулить"
 BONUS_EMPTY = "Скоро здесь появятся новые игры"
 
 
@@ -214,6 +222,8 @@ class Console:
         on_game_closed: Callable[[], None] = lambda: None,
         snapshots: SnapshotStore | None = None,
         on_game_started: Callable[[Session], None] = lambda session: None,
+        stats: StatsStore | None = None,
+        about: Callable[[], int | None] = lambda: None,
     ):
         self._library = library
         self._emulators = emulators
@@ -235,6 +245,11 @@ class Console:
         self._on_game_started = on_game_started  # игра запустилась: например, выставить ей громкость
         self._menu_closed_at = float("-inf")  # когда закрылось меню, открытое кнопкой RESET
         self.home_open = False  # сейчас на экране главный список меню (не подменю и не игра)
+        self._stats = stats  # сколько сыграно в каждую игру
+        self._about = about  # страница «Об этой консоли»: None — назад, CANCELLED — меню закрыли
+        self._stat_session: int | None = None  # id сессии, время которой сейчас считается
+        self._adopting = False  # игру подхватили после перезапуска программы — это не новый запуск
+        self._extra_desc: dict[str, str] = {}  # подсказки к пунктам, которые собираются на ходу (статистика)
         self._store = store
         self._home_ports = home_ports  # какой геймпад в каком порту — по гнёздам на корпусе (padports.py)
         self._queue: queue.Queue = queue.Queue()
@@ -283,7 +298,11 @@ class Console:
         home = tuple(home) if isinstance(home, list) and len(home) == 2 else ports
         emulator = self._emulators.for_game(game)
         log.info("Игра %s уже идёт (%s, pid %s) — беру её под контроль", game.title, emulator.name, record["pid"])
-        self._set_session(Session(next(self._ids), game, boot, disc, emulator, process, ports, home))
+        self._adopting = True
+        try:
+            self._set_session(Session(next(self._ids), game, boot, disc, emulator, process, ports, home))
+        finally:
+            self._adopting = False
         self._watch_process(self._session)
         self._on_game_started(self._session)
         return True
@@ -373,6 +392,9 @@ class Console:
             CONFIRM_EXIT: ("Игра закроется. В следующий раз можно будет продолжить с этого места" if snapshots
                            else "Игра закроется. Несохранённый прогресс пропадёт"),
             CONFIRM_CLOSE: "Меню снова откроется по кнопке RESET",
+            CONFIRM_RESET: "Время и число запусков начнут считаться заново",
+            STATS_TITLE: "Сколько времени сыграно в каждую игру",
+            ABOUT_TITLE: "Модель, версия программы и что есть на консоли",
         }
         prefixes = [
             ("Играть: ", "Запустить игру"),
@@ -387,7 +409,7 @@ class Console:
         ]
         out = []
         for item in items:
-            text = exact.get(item, "")
+            text = self._extra_desc.get(item) or exact.get(item, "")
             if not text:
                 text = next((d for start, d in prefixes if item.startswith(start)), "")
             out.append(text)
@@ -400,6 +422,8 @@ class Console:
         if title:
             items.append((HOME_PLAY, f"Играть: {title}"))
         items.append((HOME_BONUS, "Бонус"))  # всегда: сюда добавляются игры, которым не досталось диска
+        if self._stats is not None:
+            items.append((HOME_STATS, STATS_TITLE))
         if self._has_ps2_bios():
             items.append((HOME_BIOS, "Системное меню PS2"))
         if self._settings is not None:
@@ -467,9 +491,51 @@ class Console:
                 if self._settings_menu():
                     return
                 continue
+            if code == HOME_STATS:
+                if self._stats_menu():
+                    return
+                continue
             if code == HOME_CLOSE and self._confirm("Закрыть меню?", CONFIRM_CLOSE) == "no":
                 continue  # передумали — снова главное меню
             return
+
+    def _stats_menu(self) -> bool:
+        """«Статистика»: время по играм, ✕ — обнулить (с подтверждением). True — меню закрыли снаружи."""
+        selected_id = None
+        while True:
+            rows = self._stats.items()
+            entries: list[tuple[str | None, str, str]] = []
+            if rows:
+                entries.append((None, f"Всего  · {duration(sum(v.get('seconds', 0) for _k, v in rows))}",
+                                "Сколько сыграно во все игры вместе"))
+            for game_id, entry in rows:
+                game = self._library.game(game_id)
+                title = game.title if game else entry.get("title") or game_id
+                last = time.strftime("%d.%m в %H:%M", time.localtime(entry.get("last", 0))) if entry.get("last") else "—"
+                launches = entry.get("launches", 0)
+                entries.append((game_id, f"{title}  · {duration(entry.get('seconds', 0))}",
+                                f"Запусков: {launches} · последний раз: {last}"))
+            texts = [text for _id, text, _d in entries] or [STATS_EMPTY]
+            self._extra_desc = {text: desc for _id, text, desc in entries}
+            try:
+                choice = self._menu(STATS_TITLE, texts, hints=STATS_HINTS)
+            finally:
+                self._extra_desc = {}
+            if choice is None:
+                return False
+            if choice < 0:
+                return True
+            if not entries:
+                continue
+            game_id, text, _desc = entries[choice]
+            name = text.split("  · ")[0]
+            question = "Обнулить всю статистику?" if game_id is None else f"Обнулить «{name}»?"
+            answer = self._confirm(question, CONFIRM_RESET)
+            if answer == "cancel":
+                return True
+            if answer == "yes":
+                self._stats.reset(game_id)
+                log.info("Статистика обнулена: %s", name)
 
     def _confirm(self, title: str, yes: str) -> str:
         """Подтверждение: «Нет» стоит первым — случайное ✕ ничего не сделает.
@@ -483,14 +549,26 @@ class Console:
         """Раздел «Настройки»: ←/→ меняют значение, сразу сохраняется. True — меню закрыли снаружи."""
         store = self._settings
 
-        def adjust(index: int, direction: int) -> list[str]:
+        about = len(prefs_menu.ITEMS)  # последний пункт — «Об этой консоли», у него нет значения
+
+        def items() -> list[str]:
+            return prefs_menu.menu_items(store.settings) + [ABOUT_TITLE]
+
+        def adjust(index: int, direction: int) -> list[str] | None:
+            if index >= about:
+                return None
             prefs_menu.step(store.settings, index, direction)
             store.save()
             self._on_settings_changed(store.settings)
-            return prefs_menu.menu_items(store.settings)
+            return items()
 
-        choice = self._menu("Настройки", prefs_menu.menu_items(store.settings), adjust=adjust)
-        return choice is not None and choice < 0
+        while True:
+            choice = self._menu("Настройки", items(), adjust=adjust)
+            if choice == about:
+                if self._about() == CANCELLED_MENU:
+                    return True
+                continue  # из «Об этой консоли» — обратно в настройки
+            return choice is not None and choice < 0
 
     def _bonus_menu(self, title: str = "Бонус", entries: list | None = None) -> bool:
         """Раздел «Бонус» (и папки внутри него). True — меню больше не нужно (игра запущена или меню
@@ -556,6 +634,8 @@ class Console:
         Игра закрывается только через «Выйти из игры» или другим диском; случайный RESET — обратно в игру."""
         log.info("Пауза и меню поверх игры (%s)", source)
         paused = session.emulator.toggle_pause(session.process)
+        if self._stats is not None:
+            self._stats.pause()  # пока открыто меню, время игры не идёт
         leave = True
         try:
             while True:
@@ -584,6 +664,8 @@ class Console:
                 self._wait_release()
                 if paused and self._session is session and self._alive(session):
                     session.emulator.toggle_pause(session.process)
+                if self._stats is not None and self._session is session:
+                    self._stats.resume()
             else:
                 self._hide_menu()
 
@@ -740,12 +822,27 @@ class Console:
     def _set_session(self, session: Session | None) -> None:
         """Запомнить текущую игру — в памяти и в файле (на случай перезапуска программы)."""
         self._session = session
+        self._count_time(session)
         if self._store is None:
             return
         if session is None:
             self._store.clear()
         else:
             self._store.save(session)
+
+    def _count_time(self, session: Session | None) -> None:
+        """Статистика: новая игра — начать отсчёт, игры нет — остановить."""
+        if self._stats is None:
+            return
+        if session is None:
+            if self._stat_session is not None:
+                self._stats.stop()
+                self._stat_session = None
+            return
+        if session.id == self._stat_session or session.game.id == PS2_SYSTEM.id:
+            return
+        self._stats.start(session.game.id, session.game.title, launch=not self._adopting)
+        self._stat_session = session.id
 
     def _start_exit_waiter(self, session: Session) -> None:
         def wait() -> None:

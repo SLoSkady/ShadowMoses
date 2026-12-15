@@ -332,3 +332,37 @@ class HomeOpenTests(unittest.TestCase):
         self.assertEqual(seen, [True])
         self.assertEqual(emus.emu.launched, ["mgs3"])
         self.assertFalse(console.home_open)
+
+
+class ScreensaverTests(unittest.TestCase):
+    def test_idle_turns_saver_on_and_first_press_only_wakes(self):
+        class Splash:
+            hwnd = 1
+            screensaver_on = False
+            calls = []
+
+            def show_menu(self, *a):
+                pass
+
+            def select(self, i):
+                pass
+
+            def hide(self):
+                pass
+
+            def screensaver(self, on):
+                Splash.calls.append(on)
+                Splash.screensaver_on = on
+
+        now = [0.0]
+        state = {"keys": set(), "step": 0}
+
+        def sleep(_):
+            now[0] += 10.0  # каждый шаг — 10 с: за 13 шагов наступает простой
+            state["step"] += 1
+            state["keys"] = {picker.VK_RETURN} if state["step"] in (14, 16) else set()
+
+        result = picker.choose(Splash(), None, "", ["a", "b"], keyboard=lambda vk: vk in state["keys"],
+                               clock=lambda: now[0], sleep=sleep, sound=None, cursor_pos=lambda: (5, 5))
+        self.assertEqual(Splash.calls, [True, False])  # включилась от простоя, первое ✕ её убрало
+        self.assertEqual(result, 0)                      # и только второе ✕ выбрало пункт

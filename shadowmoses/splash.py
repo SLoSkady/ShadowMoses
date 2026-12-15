@@ -101,7 +101,8 @@ PAGE_HINTS = [("назад", "circle"), ("листать", "lr")]
 PILLS = {"r2": ("R2", 34), "l1r1": ("L1  R1", 60)}
 SEEK_LABEL = 1.2   # сколько секунд видно «+10 с» после перемотки
 SEEK_FLASH = 0.45  # бегунок вспыхивает
-TOAST_TIME = 6.0                                # секунд висит карточка «Сейчас играет»
+TOAST_TIME = 6.0
+SAVER_FADE_IN, SAVER_FADE_OUT = 1.5, 0.5  # заставка простоя проявляется медленно, уходит быстро                                # секунд висит карточка «Сейчас играет»
 PAGE_TEXT = 21                                  # размер текста книжки (в единицах 1280 × 720)
 PAGE_TEXT_COLOR = argb(235, 232, 240, 255)
 VISIBLE_ROWS = 5
@@ -554,6 +555,8 @@ class Painter:
         self._chrome: DibImage | None = None
         self._chrome_lock = threading.Lock()
         self.music = lambda: None  # → music.Music.now_playing(): что играет (для карточек)
+        self.status = lambda: None  # → {"time": "21:40", "pads": [(игрок, заряд 0…3 или None)]}
+        self.saver_k = 0.0  # заставка простоя: 0 — нет, 1 — полностью (меню погасло)
         self._covers: dict[tuple, object] = {}
 
     def _fit(self, g, text: str, names, size: float, max_width: float):
@@ -635,8 +638,11 @@ class Painter:
 
     def compose_fast(self, dc, width: int, height: int, screens: list[Screen], now: float, dt: float) -> None:
         """То же для окна: слои накладываются через GDI (без блокировки GDI+), сверху — мелкие подвижные части."""
-        plan = self.plan(screens, now, scale(width, height))
-        alpha_blend(dc, 0, 0, self.chrome(width, height), self.chrome_alpha(plan))
+        saver = self.saver_k
+        plan = [(sc, a * (1 - saver), dx) for sc, a, dx in self.plan(screens, now, scale(width, height))]
+        plan = [item for item in plan if item[1] > 0.001]
+        if plan:
+            alpha_blend(dc, 0, 0, self.chrome(width, height), self.chrome_alpha(plan))
         for screen, alpha, dx in plan:
             with screen.lock:
                 self._ensure_layer(screen, width, height)
@@ -644,7 +650,46 @@ class Painter:
         with gdip.Graphics(dc) as g:
             for screen, alpha, dx in plan:
                 self._live(g, width, height, screen, now, alpha, dx, dt)
-            self._music(g, width, height, plan, now)
+            if plan:
+                self._status_bar(g, width, scale(width, height), self.chrome_alpha(plan))
+                self._music(g, width, height, plan, now)
+            if saver > 0.001:
+                self._screensaver(g, width, height, now, saver)
+
+    def _screensaver(self, g, width, height, now, k) -> None:
+        """Заставка простоя: меню погасло, по экрану медленно плывут логотип и часы (ничего не выжигается)."""
+        s = scale(width, height)
+        g.fill_rect(_mul_alpha(argb(90, 0, 0, 0), k), 0, 0, width, height)
+        t = now - self._started
+        cx = width / 2 + width * 0.28 * math.sin(t / 23.0)
+        cy = height / 2 + height * 0.22 * math.sin(t / 17.0 + 1.3)
+        logo = self._logo_image()
+        if logo is not None:
+            lw, lh = logo.size()
+            h = round(44 * s)
+            w = round(lw * h / lh)
+            g.blit(self._saver_logo(logo, w, h), round(cx - w / 2), round(cy - h / 2 - 22 * s), k * 0.9)
+        else:
+            g.text(APP_NAME, g.font(SEMILIGHT, 44 * s), _mul_alpha(TEXT, k * 0.9), cx - 300 * s, cy - 50 * s,
+                   600 * s, 60 * s, gdip.ALIGN_CENTER)
+        info = None
+        try:
+            info = self.status()
+        except Exception:
+            pass
+        clock = (info or {}).get("time") or time.strftime("%H:%M")
+        g.text(clock, g.font(LIGHT, 34 * s), _mul_alpha(HINT_COLOR, k), cx - 150 * s, cy + 18 * s, 300 * s, 50 * s,
+               gdip.ALIGN_CENTER)
+
+    def _saver_logo(self, logo, w: int, h: int):
+        """Логотип в размере для заставки — один раз, со сглаживанием."""
+        key = (w, h)
+        if getattr(self, "_saver_cache", (None, None))[0] != key:
+            img = gdip.Image.blank(w, h)
+            with gdip.Graphics.on_image(img) as cg:
+                cg.image(logo, 0, 0, w, h)
+            self._saver_cache = (key, img)
+        return self._saver_cache[1]
 
     def compose_music(self, g, width, height, screens, now) -> None:
         """Только карточки музыки (для картинок-проверок)."""
@@ -669,6 +714,41 @@ class Painter:
             # выезд и отъезд — только по времени; открыли плеер — плашка гаснет на месте, а не дёргается вбок
             slide = ease_out(t / 0.7) * (1 - ease((t - (TOAST_TIME - 0.6)) / 0.6))
             self._toast(g, width, s, info, slide, slide * (1 - shown))
+
+    def _status_bar(self, g, width, s, alpha) -> None:
+        """Вверху справа, напротив логотипа: геймпады (номер игрока, у беспроводного — заряд) и часы."""
+        if alpha <= 0.01:
+            return
+        try:
+            info = self.status()
+        except Exception:
+            return
+        if not info:
+            return
+        a = lambda color: _mul_alpha(color, alpha)  # noqa: E731
+        y = 77 * s  # середина строки логотипа
+        x = width - 80 * s
+        font = g.font(LIGHT, 28 * s)
+        clock = info.get("time", "")
+        if clock:
+            w = g.measure(clock, font)
+            g.text(clock, font, a(TEXT), x - w, y - 20 * s, w + 4 * s, 40 * s)
+            x -= w + 28 * s
+        small = g.font(SEMILIGHT, 17 * s)
+        pen = max(1.5, 2 * s)
+        for player, battery in reversed(info.get("pads", [])):
+            if battery is not None:  # заряд: три полоски, пустые — тусклые
+                for k in range(3):
+                    bx = x - (3 - k) * 7 * s
+                    color = TEXT if battery > k else argb(70, 200, 215, 240)
+                    if battery == 0 and k == 0:
+                        color = argb(230, 255, 120, 110)  # почти сел — красная полоска
+                    g.fill_rect(a(color), round(bx), round(y - 7 * s), max(2, round(4 * s)), round(14 * s))
+                x -= 3 * 7 * s + 6 * s
+            bw = 40 * s
+            g.rounded(x - bw, y - 11 * s, bw, 22 * s, 10 * s, outline=a(HINT_COLOR), width=pen)
+            g.text(f"P{player}", small, a(HINT_COLOR), x - bw, y - 11 * s + 1.6 * s, bw, 22 * s, gdip.ALIGN_CENTER)
+            x -= bw + 14 * s
 
     def _cover(self, path, size: int):
         key = (str(path), size)
@@ -758,7 +838,7 @@ class Painter:
         a = lambda color: _mul_alpha(color, k)  # noqa: E731
         w, h = 400 * s, 100 * s
         x = round(width - (w + 40 * s) * slide)  # выезжает из-за правого края (целые точки — без дрожи)
-        y = 40 * s
+        y = 112 * s  # под строкой с часами и геймпадами
         g.rounded(x, y, w, h, 12 * s, fill=a(PANEL_FILL), outline=a(PANEL_LINE), width=max(1.0, 1.5 * s))
         size = round(76 * s)
         cover = self._cover(info.get("cover"), size)
@@ -972,7 +1052,7 @@ class Painter:
             self._page_images(g, s, page.get("images", []))
         if state.get("pos"):
             g.text(state["pos"], g.font(LIGHT, 26 * s), HINT_COLOR, 80 * s, height - 90 * s, 300 * s, 50 * s)
-        self._buttons(g, width, height, s, state.get("hints") or PAGE_HINTS)
+        self._buttons(g, width, height, s, state.get("hints") or page.get("hints") or PAGE_HINTS)
 
     def _page_images(self, g, s, images) -> None:
         if not images:
@@ -1083,6 +1163,8 @@ class Splash:
         self._intro_hiding = False
         self._intro_then = None
         self._blocking = False  # мышь и клавиатура сейчас перехватываются
+        self._saver_on = False   # заставка простоя
+        self._saver_since = 0.0
         self.volume = 1.0   # громкость звуков меню — та же, что у игр (0…1)
         self._sounds: dict = {}
         self._painter = Painter(self.theme)
@@ -1194,6 +1276,10 @@ class Splash:
                              "dir": direction})
             user32.PostMessageW(self.hwnd, WM_SPLASH_SHOW, 1, 0)
 
+    def set_status(self, status) -> None:
+        """status() → часы и геймпады для строки состояния вверху справа."""
+        self._painter.status = status
+
     def set_music(self, now_playing) -> None:
         """now_playing() → что играет (music.Music.now_playing): для карточек плеера и «Сейчас играет»."""
         self._painter.music = now_playing
@@ -1233,6 +1319,17 @@ class Splash:
     def hide(self) -> None:
         if self.hwnd:
             user32.PostMessageW(self.hwnd, WM_SPLASH_HIDE, 0, 0)
+
+    def screensaver(self, on: bool) -> None:
+        """Заставка простоя поверх меню: включить (меню плавно гаснет) или убрать (меню возвращается)."""
+        with self._lock:
+            if self._saver_on != on:
+                self._saver_on, self._saver_since = on, time.monotonic()
+        log.info("Заставка простоя %s", "включена" if on else "убрана")
+
+    @property
+    def screensaver_on(self) -> bool:
+        return self._saver_on
 
     def hide_loading(self) -> None:
         """Спрятать окно, только если в нём заставка загрузки (а не меню, книжка или заставка при включении)."""
@@ -1344,6 +1441,8 @@ class Splash:
                     self._screens = self._screens[-1:]
                 user32.ShowWindow(hwnd, SW_HIDE)
                 self._block_input(False)
+                self._saver_on = False
+                self._painter.saver_k = 0.0
                 self._decoder.activate(False)
                 with self._lock:
                     intro, self._intro = self._intro, None
@@ -1468,6 +1567,12 @@ class Splash:
             finally:
                 if frame is not None:
                     self._decoder.release()
+            with self._lock:
+                on, since = self._saver_on, self._saver_since
+            if on:
+                self._painter.saver_k = ease((now - since) / SAVER_FADE_IN)
+            else:
+                self._painter.saver_k = min(self._painter.saver_k, 1 - ease((now - since) / SAVER_FADE_OUT))
             self._painter.compose_fast(mem, width, height, screens, now, dt)
             return self._present(buffer, mem, width, height, now, fading_out_at, shown_at)
         finally:

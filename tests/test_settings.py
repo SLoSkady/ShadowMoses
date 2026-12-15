@@ -123,7 +123,8 @@ class SettingsMenuTests(unittest.TestCase):
             self.assertEqual(asked[0][1], ["Бонус", "Настройки", "Закрыть меню"])
             self.assertEqual(asked[2], ("после", ["Громкость:  ‹ 80% ›", "Звуки меню:  ‹ выкл ›",
                                                   "Экран:  ‹ 4:3, как на PS2 ›",
-                                                  "Разрешение:  ‹ авто, под монитор ›", "Заставка при включении:  ‹ вкл ›"]))
+                                                  "Разрешение:  ‹ авто, под монитор ›", "Заставка при включении:  ‹ вкл ›",
+                                                  "Об этой консоли"]))
             self.assertEqual(len(changed), 2)
             self.assertEqual(SettingsStore(store.path).settings, Settings(volume=80, menu_sounds=False))
 
@@ -162,6 +163,17 @@ class SettingsMenuTests(unittest.TestCase):
         self.assertIsNone(result)
         self.assertEqual(calls, [(0, 1), (0, -1), (0, 0)])
         self.assertEqual(Splash.updates, [["x1"], ["x2"], ["x3"]])
+
+
+class AboutTests(unittest.TestCase):
+    def test_about_opens_from_settings_and_returns(self):
+        store = SettingsStore(None)
+        opened, answers = [], iter([1, 5, None, None])   # Настройки → «Об этой консоли» → назад → назад
+        console = Console(Library.from_dict({"games": []}, Path("C:/ssd")), None, settings=store,
+                          menu=lambda title, items, adjust=None: next(answers),
+                          about=lambda: opened.append(1))
+        console.handle(OpenHome("RESET"))
+        self.assertEqual(opened, [1])
 
 
 if __name__ == "__main__":
