@@ -449,11 +449,11 @@ class GameMenuTests(unittest.TestCase):
         self.assertEqual(self.asked[1][0], "")           # дальше — обычное главное меню
         self.assertEqual(self.log, ["hide"])
 
-    def test_pc_game_reset_still_exits(self):
+    def test_untracked_pc_game_reset_opens_home(self):
         self.make([None])
         self.console.handle(DiscInserted("E:", "MGS4"))
         self.console.handle(self.OpenHome("RESET"))
-        self.assertEqual(self.asked[0][0], "")           # сразу главное меню, без паузы
+        self.assertEqual(self.asked[0][0], "")           # игру запустил Steam/ярлык — паузы нет, главное меню
 
     def test_game_closed_by_itself_notifies(self):
         session = self.make([])

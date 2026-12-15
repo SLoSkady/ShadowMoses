@@ -284,6 +284,7 @@ def main(argv: list[str] | None = None) -> int:
     finally:
         log.info("Выход (код %d)", exit_code)
         autoplay.stop()
+        emulators.thaw_all()
         music.close()
         splash.destroy()
         monitor.stop()

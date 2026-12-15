@@ -444,6 +444,32 @@ class PcLauncher(Emulator):
     """ПК-игры: запуск ярлыка, exe или ссылки steam://."""
 
     name = "ПК"
+    supports_pause = True  # пауза — «заморозка» процесса игры со звуком (freeze.py)
+
+    def __init__(self, layout: Layout, dry_run: bool = False):
+        super().__init__(layout, dry_run)
+        self._freezer = None
+
+    def toggle_pause(self, process) -> bool:
+        """Заморозить игру или разморозить её. Только для exe, который мы запустили сами."""
+        if process is None or self.dry_run or process.poll() is not None:
+            return False
+        from .freeze import Freezer
+        if self._freezer is None:
+            self._freezer = Freezer()
+        if self._freezer.frozen:
+            self._freezer.thaw()
+            return True
+        return self._freezer.freeze(process.pid)
+
+    def thaw(self) -> None:
+        """Разморозить, если заморожено (перед закрытием игры и при выходе из программы)."""
+        if self._freezer is not None and self._freezer.frozen:
+            self._freezer.thaw()
+
+    def stop(self, process, timeout: float = 10.0) -> None:
+        self.thaw()  # замороженная игра не закроется сама
+        super().stop(process, timeout)
 
     def launch(self, game: Game, disc: Disc, ports: Ports = NORMAL_PORTS, state: Path | None = None,
                note: str = ""):
@@ -493,6 +519,13 @@ class Emulators:
     def use_splash(self, splash) -> None:
         for emulator in self._by_platform.values():
             emulator.splash = splash
+
+    def thaw_all(self) -> None:
+        """Выход из программы: ни одна игра не должна остаться замороженной."""
+        for emulator in self._by_platform.values():
+            thaw = getattr(emulator, "thaw", None)
+            if thaw is not None:
+                thaw()
 
     def prepare_all(self) -> None:
         for emulator in self._by_platform.values():
