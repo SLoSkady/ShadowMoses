@@ -50,9 +50,17 @@ class Collection:
     games: tuple[Game, ...]
 
 
+@dataclass(frozen=True)
+class BonusFolder:
+    """Папка внутри «Бонуса» (например, «Доп игры»): в library.json — {"title": "...", "games": [id, ...]}."""
+
+    title: str
+    games: tuple[Game, ...]
+
+
 class Library:
     def __init__(self, games: list[Game], collections: list[Collection] | None = None,
-                 bonus: list[Game] | None = None):
+                 bonus: list[Game | BonusFolder] | None = None):
         self.games = games
         self.collections = list(collections or [])
         self.bonus = list(bonus or [])  # игры без диска: запускаются из раздела «Бонус» меню RESET
@@ -173,14 +181,28 @@ class Library:
         raw_bonus = data.get("bonus", [])
         if not isinstance(raw_bonus, list):
             raise LibraryError('"bonus" должен быть списком id игр')
-        missing = [i for i in raw_bonus if i not in by_id]
-        if missing:
-            raise LibraryError(f'"bonus": нет игр с id {", ".join(map(str, missing))}')
+        bonus: list[Game | BonusFolder] = []
+        in_bonus: set[str] = set()
+        for entry in raw_bonus:
+            if isinstance(entry, dict):  # папка: {"title": "Доп игры", "games": [id, ...]}
+                ids_in = entry.get("games")
+                if not isinstance(ids_in, list) or not ids_in:
+                    raise LibraryError(f'"bonus": в папке «{entry.get("title", "")}» нужен список "games"')
+                missing = [i for i in ids_in if i not in by_id]
+                if missing:
+                    raise LibraryError(f'"bonus": нет игр с id {", ".join(map(str, missing))}')
+                bonus.append(BonusFolder(str(entry.get("title") or "Игры"), tuple(by_id[i] for i in ids_in)))
+                in_bonus.update(ids_in)
+            elif entry in by_id:
+                bonus.append(by_id[entry])
+                in_bonus.add(entry)
+            else:
+                raise LibraryError(f'"bonus": нет игр с id {entry}')
         # диск без метки не вставишь в привод — такую игру можно запустить только из «Бонуса» или сборника
-        reachable = set(raw_bonus) | {g.id for c in collections for g in c.games}
+        reachable = in_bonus | {g.id for c in collections for g in c.games}
         for game in games:
             unlabeled = [d.number for d in game.discs if not d.label]
             if unlabeled and game.id not in reachable:
                 raise LibraryError(f'игра "{game.id}", диск {unlabeled[0]}: нет поля "label" '
                                    f'(без метки игру можно запустить только из "bonus")')
-        return cls(games, collections, [by_id[i] for i in raw_bonus])
+        return cls(games, collections, bonus)

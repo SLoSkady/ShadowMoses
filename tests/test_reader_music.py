@@ -229,5 +229,24 @@ class DocLibraryTests(unittest.TestCase):
         self.assertEqual(opened, ["b"])
 
 
+class BonusFolderTests(unittest.TestCase):
+    def test_folder_opens_its_games_and_back_returns(self):
+        lib = Library.from_dict({"games": [
+            {"id": "hk", "title": "Hollow Knight", "platform": "pc", "command": "hk.exe"},
+            {"id": "b", "title": "Бэкстейдж", "platform": "doc", "document": "b.json"},
+        ], "bonus": [{"title": "Доп игры", "games": ["hk"]}, "b"]}, Path("C:/ssd"))
+        self.assertEqual([e.title for e in lib.bonus], ["Доп игры", "Бэкстейдж"])
+        asked, answers = [], iter([0, 0, None, None, None])   # Бонус → Доп игры → назад → назад → закрыть
+        console = Console(lib, None, menu=lambda title, items, adjust=None: asked.append((title, items))
+                          or next(answers))
+        console.handle(OpenHome("RESET"))
+        self.assertEqual([t for t, _i in asked], ["", "Бонус", "Доп игры", "Бонус", ""])
+        self.assertEqual(asked[2][1], ["Hollow Knight"])
+
+    def test_folder_needs_known_games(self):
+        with self.assertRaises(LibraryError):
+            Library.from_dict({"games": [], "bonus": [{"title": "X", "games": ["nope"]}]}, Path("C:/ssd"))
+
+
 if __name__ == "__main__":
     unittest.main()

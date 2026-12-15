@@ -18,7 +18,7 @@ from typing import Callable
 
 from .emulators import NORMAL_PORTS, Emulator, LaunchError, Ports
 from . import settings as prefs_menu
-from .library import Disc, Game, Library
+from .library import BonusFolder, Disc, Game, Library
 from .settings import Settings, SettingsStore
 
 log = logging.getLogger(__name__)
@@ -421,26 +421,31 @@ class Console:
         choice = self._menu("Настройки", prefs_menu.menu_items(store.settings), adjust=adjust)
         return choice is not None and choice < 0
 
-    def _bonus_menu(self) -> bool:
-        """Раздел «Бонус». True — меню больше не нужно (игра запущена или меню закрыли),
-        False — «назад» в главное меню."""
-        bonus = self._library.bonus
+    def _bonus_menu(self, title: str = "Бонус", entries: list | None = None) -> bool:
+        """Раздел «Бонус» (и папки внутри него). True — меню больше не нужно (игра запущена или меню
+        закрыли), False — «назад» на уровень выше."""
+        entries = list(self._library.bonus if entries is None else entries)
         while True:
-            pick = self._menu("Бонус", [g.title for g in bonus] or [BONUS_EMPTY])
-            if pick is None or not bonus:
+            pick = self._menu(title, [e.title for e in entries] or [BONUS_EMPTY])
+            if pick is None or not entries:
                 return pick is not None and pick < 0
             if pick < 0:
                 return True
-            if bonus[pick].platform == "doc":
-                result = self._read(bonus[pick])
+            entry = entries[pick]
+            if isinstance(entry, BonusFolder):
+                if self._bonus_menu(entry.title, list(entry.games)):
+                    return True
+                continue  # «назад» из папки — снова этот список
+            if entry.platform == "doc":
+                result = self._read(entry)
                 if result is not None and result < 0:
                     return True
-                continue  # дочитал или «назад» — снова список бонуса
-            disc = self._pick_disc(bonus[pick])
+                continue  # дочитал или «назад» — снова список
+            disc = self._pick_disc(entry)
             if disc is None:
-                continue  # «назад» из выбора диска — снова список бонуса
+                continue  # «назад» из выбора диска — снова список
             if disc is not False:
-                self._play(bonus[pick], disc)
+                self._play(entry, disc)
             return True
 
     def _pick_disc(self, game: Game) -> Disc | None | bool:
