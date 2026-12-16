@@ -1,4 +1,4 @@
-"""Гнёзда геймпадов на корпусе: левое — игрок 1, правое — игрок 2, как на настоящей консоли.
+﻿"""Гнёзда геймпадов на корпусе: левое — игрок 1, правое — игрок 2, как на настоящей консоли.
 
 Windows раздаёт геймпадам места XInput (0–3) в порядке подключения, а не по гнёздам. Какое место
 у геймпада в каком гнезде, узнаём у драйвера Xbox 360 (XUSB): он сообщает «лампочку игрока»
@@ -251,6 +251,7 @@ class PadPorts:
         self._file = settings_file
         self._present = present  # места XInput подключённых геймпадов
         self._pads = pads
+        self._logged = None  # что записали в журнал в прошлый раз — повторы не пишем
 
     def home(self) -> Ports:
         sockets = Sockets.load(self._file)
@@ -260,7 +261,8 @@ class PadPorts:
             log.warning("Не удалось узнать гнёзда геймпадов: %s", e)
             found = {}
         ports = home_ports(found, self._present())
-        if sockets is not None:
+        if sockets is not None and (ports, tuple(found)) != self._logged:
+            self._logged = (ports, tuple(found))
             where = {1: "левое гнездо", 2: "правое гнездо"}
             log.info("Геймпады: игрок 1 — №%s%s, игрок 2 — №%s%s",
                      ports[0], f" ({where[1]})" if 1 in found else "",

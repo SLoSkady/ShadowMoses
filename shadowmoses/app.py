@@ -347,7 +347,7 @@ def main(argv: list[str] | None = None) -> int:
     def status() -> dict:
         """Часы и геймпады для строки состояния (опрос геймпадов — не чаще раза в секунду)."""
         now = time.monotonic()
-        if now - status_cache["at"] > 1.0 or status_cache["value"] is None:
+        if now - status_cache["at"] > 2.0 or status_cache["value"] is None:
             pads = []
             if xinput is not None:
                 present = set(xinput.connected())
