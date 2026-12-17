@@ -230,11 +230,16 @@ class TrayWindow:
             self._on_command(command)
 
     def _register_hotkeys(self) -> None:
-        for number, (vk, action) in enumerate(self._hotkeys.items(), start=1):
-            if user32.RegisterHotKey(self.hwnd, number, winapi.MOD_NOREPEAT, vk):
-                self._hotkey_ids[number] = action
-            else:
-                log.warning("Клавиша %#04x уже занята другой программой — кнопка на консоли не сработает", vk)
+        # Каждая клавиша — со всеми сочетаниями Alt / Ctrl / Shift / Win: если Windows считает, что какая-то
+        # из них зажата (её отпускание кто-то проглотил), RESET всё равно сработает
+        number = 0
+        for vk, action in self._hotkeys.items():
+            for mods in range(16):
+                number += 1
+                if user32.RegisterHotKey(self.hwnd, number, winapi.MOD_NOREPEAT | mods, vk):
+                    self._hotkey_ids[number] = action
+                elif mods == 0:
+                    log.warning("Клавиша %#04x уже занята другой программой — кнопка на консоли не сработает", vk)
 
     def _unregister_hotkeys(self) -> None:
         for number in self._hotkey_ids:

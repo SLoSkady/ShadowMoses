@@ -54,6 +54,11 @@ def should_block(vk: int, flags: int) -> bool:
     return vk not in PASS_THROUGH
 
 
+def release_blocked(vk: int, down: set[int]) -> bool:
+    """Глотать ли отпускание: только если нажатие этой клавиши тоже проглотили мы."""
+    return vk in down
+
+
 class KeyboardBlock:
     """Перехват клавиатуры на время меню. start()/stop() можно звать из любого потока."""
 
@@ -112,6 +117,10 @@ class KeyboardBlock:
                     if wparam in (WM_KEYDOWN, WM_SYSKEYDOWN):
                         self._down.add(info.vkCode)
                     elif wparam in (WM_KEYUP, WM_SYSKEYUP):
+                        if not release_blocked(info.vkCode, self._down):
+                            # нажали ещё до меню (например, Alt) — отпускание пропускаем, иначе Windows
+                            # считала бы клавишу зажатой и RESET (F23) приходил бы как Alt + F23
+                            return user32.CallNextHookEx(None, code, wparam, lparam)
                         self._down.discard(info.vkCode)
                 return 1  # клавиша не дойдёт до окна под меню
         return user32.CallNextHookEx(None, code, wparam, lparam)

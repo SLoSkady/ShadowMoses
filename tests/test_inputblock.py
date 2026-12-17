@@ -33,6 +33,17 @@ class ShouldBlockTests(unittest.TestCase):
         self.assertNotEqual(block._hook(0, ib.WM_KEYDOWN, ctypes.addressof(f23)), 1)  # RESET проходит
         self.assertFalse(block.is_down(ib.VK_F23))
 
+    def test_release_of_key_pressed_before_menu_passes(self):
+        # Alt зажали до меню, отпустили при меню: отпускание должно дойти до Windows, иначе Alt «залипает»
+        # и RESET (F23) приходит как Alt + F23 — горячая клавиша не срабатывает
+        import ctypes
+        block = ib.KeyboardBlock()
+        alt = ib.KBDLLHOOKSTRUCT(0x12, 0, 0x80, 0, 0)
+        self.assertNotEqual(block._hook(0, ib.WM_SYSKEYUP, ctypes.addressof(alt)), 1)
+        # а нажатое при меню — глотается целиком, и нажатие, и отпускание
+        self.assertEqual(block._hook(0, ib.WM_SYSKEYDOWN, ctypes.addressof(alt)), 1)
+        self.assertEqual(block._hook(0, ib.WM_SYSKEYUP, ctypes.addressof(alt)), 1)
+
 
 if __name__ == "__main__":
     unittest.main()
