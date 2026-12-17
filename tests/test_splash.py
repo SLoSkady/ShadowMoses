@@ -23,6 +23,15 @@ class SplashLayoutTests(unittest.TestCase):
                 self.assertLess(rows[-1][1][3], home_desc_y(width, height), (width, count))
                 self.assertGreater(rows[0][1][1], 150 * s)  # и не залезает на логотип
 
+    def test_insert_disc_line_only_without_a_disc(self):
+        from shadowmoses.splash import Painter
+        home = {"title": "", "items": ["Бонус", "Статистика", "Настройки", "Закрыть меню"]}
+        with_disc = {"title": "", "items": ["Играть: MGS2", "Бонус", "Статистика", "Настройки", "Закрыть меню"]}
+        self.assertTrue(Painter._is_home(home))
+        self.assertFalse(Painter._is_home(with_disc))       # диск вставлен — «Вставьте диск» не пишется
+        self.assertFalse(Painter._is_home({"title": "Бонус", "items": ["a"]}))
+        self.assertTrue(Painter._is_home({"title": "Игра", "items": ["a"], "note": "строка"}))
+
     def test_long_list_scrolls_to_keep_selection_visible(self):
         for selected in range(12):
             shown = [i for i, _r in menu_rows(1920, 1080, 12, selected)]

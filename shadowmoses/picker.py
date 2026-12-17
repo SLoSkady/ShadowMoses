@@ -382,9 +382,8 @@ def grid(splash, xinput, count: int, cols: int, show: Callable[[int], None], sta
          keyboard: Callable[[int], bool] = _keyboard, clock: Callable[[], float] = time.monotonic,
          sleep: Callable[[float], None] = time.sleep, timeout: float = 1800.0):
     """Сетка превью (снимки экрана): стрелки ходят по сетке, show(номер) рисует её с выбранным.
-    → ("ok" | "square" | "triangle", номер) — что нажали и на чём; None — ○ назад; CANCELLED — закрыли снаружи."""
-    if count <= 0:
-        return None
+    → ("ok" | "square" | "triangle", номер) — что нажали и на чём; None — ○ назад; CANCELLED — закрыли снаружи.
+    Пустая сетка (count = 0) тоже показывается (show(0) рисует «пока пусто») — из неё только назад."""
     # Menu листает ↑/↓ на ±1 по кругу; чтобы направление читалось однозначно, держим его «посередине»
     middle = 1 << 20
     menu = Menu(2 * middle, read_controls(xinput, keyboard), side_repeat=(Menu.REPEAT_DELAY, Menu.REPEAT_EVERY))
@@ -413,7 +412,7 @@ def grid(splash, xinput, count: int, cols: int, show: Callable[[int], None], sta
                 moved = index - 1
             elif action == "right" and index % cols < cols - 1 and index + 1 < count:
                 moved = index + 1
-            elif action in ("ok", "square", "triangle"):
+            elif action in ("ok", "square", "triangle") and count > 0:
                 _play(splash, "ok")
                 return action, index
             elif action == "back":

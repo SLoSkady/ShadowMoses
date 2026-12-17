@@ -96,10 +96,10 @@ class StatsMenuTests(unittest.TestCase):
 
         console = Console(lib, FakeEmulators(), watch_process=lambda s: None, menu=menu, stats=stats,
                           gallery=lambda: opened.append(1), shot_count=lambda title: count["n"])
-        # снимков нет: ✕ и △ на «Снимках экрана» ничего не делают
+        # снимков нет: ✕ всё равно открывает вкладку (там «Снимков пока нет»), △ ничего не делает
         answers[:] = [1, 0, 1000, None, None]
         console.handle(OpenHome("RESET"))
-        self.assertEqual(opened, [])
+        self.assertEqual(opened, [1])
         self.assertEqual(asked[1][1][0], "Снимки экрана")
         self.assertIn("SELECT + R1", asked[1][2][0])
         # три снимка: строка с числом, ✕ открывает сетку
@@ -107,7 +107,7 @@ class StatsMenuTests(unittest.TestCase):
         asked.clear()
         answers[:] = [1, 0, None, None]
         console.handle(OpenHome("RESET"))
-        self.assertEqual(opened, [1])
+        self.assertEqual(opened, [1, 1])
         self.assertEqual(asked[1][1][0], "Снимки экрана  · 3")
         self.assertTrue(asked[1][2][0].startswith("3 снимка"))
         self.assertTrue(asked[1][3])

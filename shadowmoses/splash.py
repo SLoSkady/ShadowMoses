@@ -96,6 +96,9 @@ LIGHT = ("Bahnschrift Light SemiCondensed", "Bahnschrift", "Segoe UI Light", "Se
 SEMILIGHT = ("Bahnschrift SemiLight SemiCondensed", "Bahnschrift", "Segoe UI Semilight", "Segoe UI")
 
 INSERT_DISC = "Вставьте диск, чтобы начать игру"
+PLAY_PREFIX = "Играть: "  # пункт главного меню, когда диск уже в приводе — тогда «Вставьте диск» не пишем
+NO_SHOTS = "Снимков пока нет"
+NO_SHOTS_HELP = "Зажмите SELECT + R1 в игре на 2 секунды — снимок появится здесь"
 MENU_HINTS = [("назад", "circle"), ("выбрать", "cross")]
 PAGE_HINTS = [("назад", "circle"), ("листать", "lr")]
 PILLS = {"r2": ("R2", 34), "l1r1": ("L1  R1", 60)}
@@ -928,8 +931,11 @@ class Painter:
 
     @staticmethod
     def _is_home(state) -> bool:
-        """Главное меню (без заголовка) или меню со строкой внизу слева: подсказка к пункту — над этой строкой."""
-        return not state.get("title") or bool(state.get("note"))
+        """Есть строка внизу слева («Вставьте диск» в главном меню или note): подсказка к пункту — над ней.
+        Диск уже вставлен (есть «Играть: …») — «Вставьте диск» не нужна, подсказка встаёт в нижнюю строку."""
+        if state.get("note"):
+            return True
+        return not state.get("title") and not any(str(i).startswith(PLAY_PREFIX) for i in state.get("items") or ())
 
     def _menu_layer(self, g, width, height, state) -> None:
         s = scale(width, height)
@@ -954,7 +960,7 @@ class Painter:
                 g.line(HINT_COLOR, cx, y + 6 * s, cx + 12 * s, y - 6 * s, arrow)
         if state.get("note"):
             g.text(state["note"], g.font(LIGHT, 26 * s), HINT_COLOR, 80 * s, height - 90 * s, width * 0.6, 50 * s)
-        elif not title:
+        elif self._is_home(state):
             g.text(INSERT_DISC, g.font(LIGHT, 26 * s), HINT_COLOR, 80 * s, height - 90 * s, width * 0.6, 50 * s)
         self._buttons(g, width, height, s, state.get("hints") or MENU_HINTS)
 
@@ -1105,6 +1111,12 @@ class Painter:
         Длинная сетка прокручивается по строкам так, чтобы выбранная строка была видна."""
         thumbs, selected = page.get("thumbs", []), page.get("selected", 0)
         cols, rows = page.get("cols", 4), page.get("rows", 3)
+        if not thumbs:
+            g.text(NO_SHOTS, g.font(SEMILIGHT, 44 * s), TEXT, 80 * s, height / 2 - 60 * s, width - 160 * s, 60 * s,
+                   gdip.ALIGN_CENTER)
+            g.text(NO_SHOTS_HELP, g.font(LIGHT, 26 * s), HINT_COLOR, 80 * s, height / 2 + 10 * s, width - 160 * s,
+                   44 * s, gdip.ALIGN_CENTER)
+            return
         gap = 20 * s
         area_top, area_bottom = 118 * s, 590 * s
         cell_h = (area_bottom - area_top - (rows - 1) * gap) / rows

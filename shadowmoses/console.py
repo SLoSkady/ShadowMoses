@@ -549,7 +549,7 @@ class Console:
             if choice < 0:
                 return True
             if choice < TRIANGLE:
-                if choice == 0 and shots and self._gallery() == CANCELLED_MENU:
+                if choice == 0 and self._gallery() == CANCELLED_MENU:  # и пустая: там «Снимков пока нет»
                     return True
                 continue  # ✕ на игре ничего не делает — обнуляет только △ (с подтверждением)
             if choice - TRIANGLE == 0 or choice - TRIANGLE >= len(entries):

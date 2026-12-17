@@ -122,7 +122,10 @@ class GridTests(unittest.TestCase):
         from shadowmoses import picker
         self.assertEqual(self.run_grid(5, [{picker.VK_SPACE}], start=3)[0], ("square", 3))
         self.assertIsNone(self.run_grid(5, [{picker.VK_ESCAPE}])[0])
-        self.assertIsNone(self.run_grid(0, [])[0])
+        # пустая сетка открывается («Снимков пока нет»): ✕ / △ / □ ничего не делают, ○ — назад
+        result, shown = self.run_grid(0, [{picker.VK_RETURN}, {picker.VK_BACK}, {picker.VK_SPACE}, {picker.VK_ESCAPE}])
+        self.assertIsNone(result)
+        self.assertEqual(shown, [0])
 
 
 class ThumbTests(unittest.TestCase):
