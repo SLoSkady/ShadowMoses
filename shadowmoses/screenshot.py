@@ -1,8 +1,11 @@
 """Снимки экрана: SELECT + R1 (2 с) во время игры — кадр сохраняется в PNG на SSD, папка на каждую игру.
 
-Захват — обычным GDI: копия монитора, на котором игра (так видно всё, что видит человек). Если игра
-рисует мимо рабочего стола и копия вышла чёрной, пробуем PrintWindow с PW_RENDERFULLCONTENT —
-он умеет забирать картинку DirectX-окна. Сохранение — через GDI+ (есть в любой Windows).
+Захват монитора, на котором игра, по очереди, пока не выйдет настоящая картинка:
+1. DXGI Desktop Duplication (Direct3D 11) — так снимают экран программы записи; видит и игры
+   в эксклюзивном полноэкранном режиме (Rising), где GDI отдаёт сплошной белый или чёрный кадр;
+2. обычный GDI (BitBlt) — копия рабочего стола;
+3. PrintWindow с PW_RENDERFULLCONTENT — картинка самого окна игры.
+Сплошной кадр одного цвета считается неудачей. Сохранение — через GDI+ (есть в любой Windows).
 """
 
 from __future__ import annotations
@@ -127,6 +130,172 @@ def _copy(src_dc, x: int, y: int, w: int, h: int, hwnd=None) -> Frame | None:
         gdi32.DeleteDC(mem)
 
 
+# --- DXGI Desktop Duplication ----------------------------------------------------------------------
+
+class DXGI_OUTPUT_DESC(ctypes.Structure):
+    _fields_ = [("DeviceName", wt.WCHAR * 32), ("DesktopCoordinates", wt.RECT), ("AttachedToDesktop", wt.BOOL),
+                ("Rotation", ctypes.c_uint), ("Monitor", ctypes.c_void_p)]
+
+
+class DXGI_OUTDUPL_FRAME_INFO(ctypes.Structure):
+    _fields_ = [("LastPresentTime", ctypes.c_longlong), ("LastMouseUpdateTime", ctypes.c_longlong),
+                ("AccumulatedFrames", ctypes.c_uint), ("RectsCoalesced", wt.BOOL),
+                ("ProtectedContentMaskedOut", wt.BOOL), ("PointerPosition", ctypes.c_byte * 12),
+                ("TotalMetadataBufferSize", ctypes.c_uint), ("PointerShapeBufferSize", ctypes.c_uint)]
+
+
+class D3D11_TEXTURE2D_DESC(ctypes.Structure):
+    _fields_ = [("Width", ctypes.c_uint), ("Height", ctypes.c_uint), ("MipLevels", ctypes.c_uint),
+                ("ArraySize", ctypes.c_uint), ("Format", ctypes.c_uint), ("SampleCount", ctypes.c_uint),
+                ("SampleQuality", ctypes.c_uint), ("Usage", ctypes.c_uint), ("BindFlags", ctypes.c_uint),
+                ("CPUAccessFlags", ctypes.c_uint), ("MiscFlags", ctypes.c_uint)]
+
+
+class D3D11_MAPPED_SUBRESOURCE(ctypes.Structure):
+    _fields_ = [("pData", ctypes.c_void_p), ("RowPitch", ctypes.c_uint), ("DepthPitch", ctypes.c_uint)]
+
+
+IID_IDXGIDevice = "{54EC77FA-1377-44E6-8C32-88FD5F44C84C}"
+IID_IDXGIOutput1 = "{00CDDEA8-939B-4B83-A340-A685226666CC}"
+IID_ID3D11Texture2D = "{6F15AAF2-D208-4E89-9AB4-489535D34F9C}"
+DXGI_FORMAT_B8G8R8A8_UNORM = 87
+D3D11_USAGE_STAGING, D3D11_CPU_ACCESS_READ, D3D11_MAP_READ = 3, 0x20000, 1
+DXGI_ERROR_WAIT_TIMEOUT = 0x887A0027
+HR = ctypes.HRESULT
+
+
+def _vcall(obj, index: int, restype, *args):
+    """Вызов метода COM-объекта по номеру в таблице (vtable)."""
+    vtbl = ctypes.cast(ctypes.cast(obj, ctypes.POINTER(ctypes.c_void_p))[0], ctypes.POINTER(ctypes.c_void_p))
+    proto = ctypes.WINFUNCTYPE(restype, ctypes.c_void_p, *[type(a) if not isinstance(a, ctypes._Pointer)
+                                                            and not isinstance(a, ctypes.Array)
+                                                            else ctypes.c_void_p for a in args])
+    fn = proto(vtbl[index])
+    return fn(obj, *[ctypes.cast(a, ctypes.c_void_p) if isinstance(a, (ctypes._Pointer, ctypes.Array)) else a
+                     for a in args])
+
+
+def _release(obj) -> None:
+    if obj:
+        _vcall(obj, 2, ctypes.c_ulong)
+
+
+def _query(obj, iid: str) -> ctypes.c_void_p:
+    out = ctypes.c_void_p()
+    guid = _guid(iid)
+    _vcall(obj, 0, HR, ctypes.pointer(guid), ctypes.pointer(out))
+    return out
+
+
+def capture_dxgi(monitor, timeout_ms: int = 500) -> Frame | None:
+    """Кадр монитора через DXGI Desktop Duplication. None — не вышло (нет D3D11, другой формат и т. п.)."""
+    try:
+        d3d11 = ctypes.WinDLL("d3d11")
+    except OSError:
+        return None
+    device, context = ctypes.c_void_p(), ctypes.c_void_p()
+    level = ctypes.c_uint()
+    objs: list = []
+    try:
+        # D3D11CreateDevice(adapter, HARDWARE, ..., SDK_VERSION 7, &device, &level, &context)
+        hr = d3d11.D3D11CreateDevice(None, 1, None, 0, None, 0, 7, ctypes.byref(device), ctypes.byref(level),
+                                     ctypes.byref(context))
+        if hr != 0 or not device:
+            return None
+        objs += [context, device]
+        dxgi_device = _query(device, IID_IDXGIDevice)
+        objs.append(dxgi_device)
+        adapter = ctypes.c_void_p()
+        _vcall(dxgi_device, 7, HR, ctypes.pointer(adapter))           # IDXGIDevice::GetAdapter
+        if not adapter:
+            return None
+        objs.append(adapter)
+        output = None
+        for i in range(16):
+            out = ctypes.c_void_p()
+            try:
+                _vcall(adapter, 7, HR, ctypes.c_uint(i), ctypes.pointer(out))  # IDXGIAdapter::EnumOutputs
+            except OSError:
+                break
+            if not out:
+                break
+            desc = DXGI_OUTPUT_DESC()
+            _vcall(out, 7, HR, ctypes.pointer(desc))                   # IDXGIOutput::GetDesc
+            if desc.Monitor == monitor or (output is None and monitor is None):
+                output = out
+                break
+            _release(out)
+        if output is None:
+            return None
+        objs.append(output)
+        output1 = _query(output, IID_IDXGIOutput1)
+        objs.append(output1)
+        dupl = ctypes.c_void_p()
+        _vcall(output1, 22, HR, device, ctypes.pointer(dupl))          # IDXGIOutput1::DuplicateOutput
+        if not dupl:
+            return None
+        objs.append(dupl)
+        info = DXGI_OUTDUPL_FRAME_INFO()
+        resource = ctypes.c_void_p()
+        for _ in range(4):  # первый кадр бывает пустым (ещё ничего не нарисовано) — ждём следующий
+            try:
+                _vcall(dupl, 8, HR, ctypes.c_uint(timeout_ms), ctypes.pointer(info), ctypes.pointer(resource))
+            except OSError as e:
+                if (e.winerror or 0) & 0xFFFFFFFF == DXGI_ERROR_WAIT_TIMEOUT:
+                    continue
+                raise
+            if info.LastPresentTime or resource:
+                break
+        if not resource:
+            return None
+        try:
+            texture = _query(resource, IID_ID3D11Texture2D)
+            objs.append(texture)
+            desc = D3D11_TEXTURE2D_DESC()
+            _vcall(texture, 10, None, ctypes.pointer(desc))             # ID3D11Texture2D::GetDesc
+            if desc.Format != DXGI_FORMAT_B8G8R8A8_UNORM:
+                log.info("Снимок через DXGI: формат кадра %d — беру обычный способ", desc.Format)
+                return None
+            stage_desc = D3D11_TEXTURE2D_DESC(desc.Width, desc.Height, 1, 1, desc.Format, 1, 0,
+                                              D3D11_USAGE_STAGING, 0, D3D11_CPU_ACCESS_READ, 0)
+            staging = ctypes.c_void_p()
+            _vcall(device, 5, HR, ctypes.pointer(stage_desc), ctypes.c_void_p(), ctypes.pointer(staging))
+            objs.append(staging)                                        # ↑ ID3D11Device::CreateTexture2D
+            _vcall(context, 47, None, staging, texture)                 # ID3D11DeviceContext::CopyResource
+            mapped = D3D11_MAPPED_SUBRESOURCE()
+            _vcall(context, 14, HR, staging, ctypes.c_uint(0), ctypes.c_uint(D3D11_MAP_READ), ctypes.c_uint(0),
+                   ctypes.pointer(mapped))                              # ID3D11DeviceContext::Map
+            try:
+                w, h, pitch = desc.Width, desc.Height, mapped.RowPitch
+                raw = ctypes.string_at(mapped.pData, pitch * h)
+            finally:
+                _vcall(context, 15, None, staging, ctypes.c_uint(0))    # ID3D11DeviceContext::Unmap
+            row = w * 4
+            pixels = raw if pitch == row else b"".join(raw[y * pitch:y * pitch + row] for y in range(h))
+            return Frame(w, h, pixels)
+        finally:
+            _vcall(dupl, 14, HR)                                        # IDXGIOutputDuplication::ReleaseFrame
+            _release(resource)
+    except OSError as e:
+        log.info("Снимок через DXGI не вышел: %s", e)
+        return None
+    finally:
+        for obj in reversed(objs):
+            try:
+                _release(obj)
+            except OSError:
+                pass
+
+
+def is_blank(frame: Frame) -> bool:
+    """Кадр одного цвета (сплошной белый или чёрный) — значит, игру этим способом не видно."""
+    px = frame.pixels
+    total = frame.width * frame.height
+    step = max(1, total // 4000)
+    first = px[0:3]
+    return all(px[i * 4:i * 4 + 3] == first for i in range(0, total, step))
+
+
 def is_black(frame: Frame, threshold: int = 12) -> bool:
     """Кадр почти целиком чёрный (игра рисует мимо рабочего стола). Смотрим ~4000 точек по сетке."""
     px = frame.pixels
@@ -148,16 +317,21 @@ def capture(hwnd=None) -> Frame | None:
         pass
     try:
         hwnd = hwnd or user32.GetForegroundWindow()
+        monitor = user32.MonitorFromWindow(hwnd, MONITOR_DEFAULTTOPRIMARY)
         info = MONITORINFO(ctypes.sizeof(MONITORINFO))
-        if not user32.GetMonitorInfoW(user32.MonitorFromWindow(hwnd, MONITOR_DEFAULTTOPRIMARY), ctypes.byref(info)):
+        if not user32.GetMonitorInfoW(monitor, ctypes.byref(info)):
             return None
+        frame = capture_dxgi(monitor)
+        if frame is not None and not is_blank(frame):
+            return frame
         r = info.rcMonitor
         screen = user32.GetDC(None)
         try:
             frame = _copy(screen, r.left, r.top, r.right - r.left, r.bottom - r.top)
         finally:
             user32.ReleaseDC(None, screen)
-        if frame is not None and not is_black(frame):
+        if frame is not None and not is_black(frame) and not is_blank(frame):
+            log.info("Снимок: DXGI не сработал, взял копию рабочего стола (GDI)")
             return frame
         if hwnd and user32.IsWindow(hwnd):
             rect = wt.RECT()
@@ -169,7 +343,7 @@ def capture(hwnd=None) -> Frame | None:
                     alt = _copy(dc, 0, 0, w, h, hwnd=hwnd)
                 finally:
                     user32.ReleaseDC(hwnd, dc)
-                if alt is not None and not is_black(alt):
+                if alt is not None and not is_black(alt) and not is_blank(alt):
                     log.info("Снимок: экран чёрный, взял картинку окна игры (PrintWindow)")
                     return alt
         return frame

@@ -373,8 +373,6 @@ def read(splash, xinput, pages: list[dict], keyboard: Callable[[int], bool] = _k
                 index -= 1
                 _play(splash, "move")
                 show(-1)
-            if position is not None:
-                position[:] = [index]
             elif action == "back":
                 _play(splash, "back")
                 return None
@@ -393,6 +391,8 @@ def read(splash, xinput, pages: list[dict], keyboard: Callable[[int], bool] = _k
                         position[:] = [index]
                 menu.forget(read_controls(xinput, keyboard))
                 show(1)
+            if position is not None:
+                position[:] = [index]
             sleep(0.04)
         return None
     finally:

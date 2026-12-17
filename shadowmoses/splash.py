@@ -77,7 +77,8 @@ RENDER_FPS = 60        # меню, рамка выбора, переходы
 INTRO_FPS = 30         # кадров заставки при включении в секунду
 FADE_IN = 0.30         # секунды: окно проявляется
 FADE_OUT = 0.40        # окно гаснет (меню закрыли, игра запустилась)
-CROSSFADE = 0.50       # смена экрана (меню → подменю, меню → загрузка)
+CROSSFADE = 0.38       # смена экрана (меню → подменю, меню → загрузка)
+QUICK_CUT = 0.15       # экран успел проявиться меньше чем на столько — при быстрой смене он не гаснет, а исчезает
 SLIDE = 16             # на сколько точек (экрана 1280×720) новый экран выезжает справа (меньше — спокойнее)
 SELECT_SPEED = 13.0    # как быстро рамка выбора догоняет пункт (больше — быстрее)
 
@@ -125,6 +126,11 @@ def ease(t: float) -> float:
     """Плавное начало и конец движения (0 → 1), мягче обычного smoothstep."""
     t = min(1.0, max(0.0, t))
     return t * t * t * (t * (6 * t - 15) + 10)
+
+
+def appeared(elapsed: float) -> float:
+    """Насколько проявился новый экран через elapsed секунд после смены (как в Painter.plan)."""
+    return ease((elapsed / CROSSFADE - 0.3) / 0.7)
 
 
 def ease_out(t: float) -> float:
@@ -542,6 +548,7 @@ class Screen:
     def __init__(self, state: dict, since: float):
         self.state = state
         self.since = since              # когда экран появился — для перехода
+        self.peak = 1.0                 # до какой яркости успел проявиться, прежде чем его сменили (гаснет с неё)
         self.layer: DibImage | None = None
         self.size = (0, 0)
         self.highlight_y: float | None = None  # где сейчас рамка выбора (плавно едет к пункту)
@@ -641,7 +648,7 @@ class Painter:
             if screen is newest:
                 alpha, dx = come, round(way * SLIDE * s * (1 - come))
             else:
-                alpha, dx = 1 - gone, round(-way * SLIDE * s * 0.5 * gone)
+                alpha, dx = (1 - gone) * screen.peak, round(-way * SLIDE * s * 0.5 * gone)
             if alpha > 0.001:
                 out.append((screen, alpha, dx))
         return out
@@ -1569,7 +1576,15 @@ class Splash:
             self._state = state
             now = time.monotonic()
             if self._visible and self._fading_out_at is None and self._screens:
+                # быстрые нажатия: на экране только уходящий и новый, без «стопки» полупрозрачных меню
+                for old in self._screens[:-1]:
+                    old.peak = 0.0  # недоушедшие — сразу прочь (слой закроет поток отрисовки)
+                prev = self._screens[-1]
+                prev.peak = appeared(now - prev.since) * prev.peak if prev.since else prev.peak
                 screen.since = now
+                if prev.peak < QUICK_CUT:
+                    prev.peak = 0.0
+                    screen.since = now - 0.3 * CROSSFADE  # прежний едва проступил — новый без паузы
                 self._screens.append(screen)  # плавный переход со старого экрана
             else:
                 for old in self._screens:

@@ -82,6 +82,17 @@ class ReadTests(unittest.TestCase):
         self.assertIsNone(result)
         self.assertEqual(splash.pages, [("1 / 3", 1), ("2 / 3", 1), ("3 / 3", 1), ("2 / 3", -1)])
 
+    def test_back_and_triangle_work_with_start_and_position(self):
+        # просмотр снимка из сетки: открыт с нужного, помнит, где остановились; ○ и △ работают
+        splash = FakeSplash()
+        where, asked = [], []
+        keyboard, sleep = keys([{picker.VK_LEFT}, {picker.VK_BACK}, {picker.VK_ESCAPE}])
+        result = picker.read(splash, None, [{"kind": "photo"}] * 3, keyboard=keyboard, sleep=sleep, start=2,
+                             position=where, triangle=lambda i: asked.append(i))
+        self.assertIsNone(result)
+        self.assertEqual(asked, [1])
+        self.assertEqual(where, [1])
+
     def test_triangle_deletes_page_and_last_one_closes(self):
         splash = FakeSplash()
         pages = [{"kind": "photo", "n": 1}, {"kind": "photo", "n": 2}]

@@ -32,6 +32,16 @@ class SplashLayoutTests(unittest.TestCase):
         self.assertFalse(Painter._is_home({"title": "Бонус", "items": ["a"]}))
         self.assertTrue(Painter._is_home({"title": "Игра", "items": ["a"], "note": "строка"}))
 
+    def test_fast_switch_fades_from_reached_opacity(self):
+        from shadowmoses.splash import CROSSFADE, Painter, Screen
+        now = 100.0
+        gone_old, half, new = Screen({}, 0), Screen({}, 0), Screen({}, now)
+        gone_old.peak, half.peak = 0.0, 0.5
+        plan = Painter.plan([gone_old, half, new], now + 0.05 * CROSSFADE, 1.0)
+        shown = {id(sc): alpha for sc, alpha, _dx in plan}
+        self.assertNotIn(id(gone_old), shown)       # недоушедший экран не мелькает
+        self.assertLessEqual(shown[id(half)], 0.5)  # прежний гаснет с той яркости, до которой дошёл
+
     def test_long_list_scrolls_to_keep_selection_visible(self):
         for selected in range(12):
             shown = [i for i, _r in menu_rows(1920, 1080, 12, selected)]

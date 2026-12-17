@@ -4,7 +4,7 @@ from pathlib import Path
 
 from shadowmoses import gdip, gamepad
 from shadowmoses.gamepad import SHOT_COMBO, SHOT_EXCLUDE, SWAP_COMBO, BUTTON_BACK, BUTTON_R1, BUTTON_START, ComboWatcher
-from shadowmoses.screenshot import Frame, Shots, folder_name, is_black, save_png
+from shadowmoses.screenshot import Frame, Shots, folder_name, is_black, is_blank, save_png
 
 
 def frame(w=64, h=48, color=(40, 120, 200)):
@@ -16,6 +16,14 @@ class ShotsTests(unittest.TestCase):
     def test_folder_name_strips_forbidden_characters(self):
         self.assertEqual(folder_name('Metal Gear: "Solid"?'), "Metal Gear Solid")
         self.assertEqual(folder_name("..."), "Игра")
+
+    def test_blank_detection(self):
+        # сплошной белый кадр (так GDI «видит» Rising в полноэкранном режиме) — не снимок
+        self.assertTrue(is_blank(frame(color=(255, 255, 255))))
+        self.assertTrue(is_blank(frame(color=(0, 0, 0))))
+        mixed = bytearray(frame().pixels)
+        mixed[-4:-1] = b"\x00\x00\x00"
+        self.assertFalse(is_blank(Frame(64, 48, bytes(mixed))))
 
     def test_black_detection(self):
         self.assertTrue(is_black(frame(color=(0, 0, 0))))
