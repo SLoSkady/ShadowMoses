@@ -1029,6 +1029,8 @@ class Painter:
             g.text(page.get("title", ""), g.font(SEMILIGHT, 72 * s), TEXT, 80 * s, 250 * s, width - 160 * s, 90 * s)
             g.text(page.get("subtitle", ""), g.font(LIGHT, 32 * s), HINT_COLOR, 84 * s, 345 * s, width - 160 * s,
                    50 * s)
+        elif kind == "photo":
+            self._photo(g, width, height, s, page)
         elif kind == "numbers":
             g.text(page.get("title", ""), g.font(LIGHT, 40 * s), TEXT, reader.TEXT_X * s, reader.HEAD_Y * s,
                    width, reader.HEAD_H * s)
@@ -1053,6 +1055,30 @@ class Painter:
         if state.get("pos"):
             g.text(state["pos"], g.font(LIGHT, 26 * s), HINT_COLOR, 80 * s, height - 90 * s, 300 * s, 50 * s)
         self._buttons(g, width, height, s, state.get("hints") or page.get("hints") or PAGE_HINTS)
+
+    def _photo(self, g, width, height, s, page) -> None:
+        """Снимок экрана из галереи: почти на весь экран (по центру, с сохранением пропорций), подпись под ним."""
+        top, bottom = 104 * s, height - 150 * s
+        left, right = 80 * s, width - 80 * s
+        g.fill_rect(argb(150, 0, 0, 0), 0, 0, width, height)
+        image = gdip.Image.load(page.get("path", ""))
+        h = 0.0
+        if image is not None:
+            try:
+                iw, ih = image.size()
+                k = min((right - left) / iw, (bottom - top) / ih)
+                w, h = iw * k, ih * k
+                x, y = left + (right - left - w) / 2, top + (bottom - top - h) / 2
+                g.image(image, round(x), round(y), round(w), round(h))
+                g.rounded(x, y, w, h, 3 * s, outline=argb(90, 190, 220, 255), width=max(1.0, 1.5 * s))
+            finally:
+                image.close()
+        else:
+            g.text("Снимок не открылся", g.font(LIGHT, 30 * s), HINT_COLOR, left, (top + bottom) / 2 - 20 * s,
+                   right - left, 50 * s, gdip.ALIGN_CENTER)
+        caption_y = top + (bottom - top + h) / 2 + 10 * s if h else bottom + 10 * s
+        g.text(page.get("caption", ""), g.font(LIGHT, 24 * s), TEXT, left, caption_y, right - left, 36 * s,
+               gdip.ALIGN_CENTER)
 
     def _page_images(self, g, s, images) -> None:
         if not images:

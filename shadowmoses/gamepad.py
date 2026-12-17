@@ -1,4 +1,5 @@
-﻿"""Геймпады: следим за комбинациями (SELECT + START — меню поверх игры, как RESET; SELECT + L1 + R1 — порты)."""
+﻿"""Геймпады: следим за комбинациями (SELECT + START — меню поверх игры, как RESET; SELECT + L1 + R1 — порты;
+SELECT + R1 — снимок экрана)."""
 
 from __future__ import annotations
 
@@ -17,6 +18,8 @@ BUTTON_L1 = 0x0100
 BUTTON_R1 = 0x0200
 EXIT_COMBO = BUTTON_BACK | BUTTON_START
 SWAP_COMBO = BUTTON_BACK | BUTTON_L1 | BUTTON_R1  # переставить геймпад в другой порт
+SHOT_COMBO = BUTTON_BACK | BUTTON_R1  # снимок экрана…
+SHOT_EXCLUDE = BUTTON_L1 | BUTTON_START  # …но не когда это начало SELECT + L1 + R1 или SELECT + START
 MAX_PADS = 4
 
 
@@ -36,6 +39,10 @@ class XINPUT_STATE(ctypes.Structure):
     _fields_ = [("dwPacketNumber", wt.DWORD), ("Gamepad", XINPUT_GAMEPAD)]
 
 
+class XINPUT_VIBRATION(ctypes.Structure):
+    _fields_ = [("wLeftMotorSpeed", wt.WORD), ("wRightMotorSpeed", wt.WORD)]
+
+
 class XINPUT_BATTERY_INFORMATION(ctypes.Structure):
     _fields_ = [("BatteryType", ctypes.c_ubyte), ("BatteryLevel", ctypes.c_ubyte)]
 
@@ -50,6 +57,10 @@ class XInput:
         self._get_state = dll.XInputGetState
         self._get_state.argtypes = [wt.DWORD, ctypes.POINTER(XINPUT_STATE)]
         self._get_state.restype = wt.DWORD
+        self._set_state = getattr(dll, "XInputSetState", None)
+        if self._set_state is not None:
+            self._set_state.argtypes = [wt.DWORD, ctypes.POINTER(XINPUT_VIBRATION)]
+            self._set_state.restype = wt.DWORD
         self._battery = getattr(dll, "XInputGetBatteryInformation", None)  # есть только в xinput1_4
         if self._battery is not None:
             self._battery.argtypes = [wt.DWORD, ctypes.c_ubyte, ctypes.POINTER(XINPUT_BATTERY_INFORMATION)]
@@ -100,6 +111,22 @@ class XInput:
             return None
         return state.Gamepad.wButtons
 
+    def vibrate(self, seconds: float = 0.15, strength: float = 0.6, pads: list[int] | None = None) -> None:
+        """Короткая вибрация (отклик «снимок сделан»): моторы включаются и через seconds выключаются."""
+        if self._set_state is None:
+            return
+        pads = self.connected() if pads is None else pads
+        speed = int(max(0.0, min(1.0, strength)) * 65535)
+
+        def run() -> None:
+            for i in pads:
+                self._set_state(i, ctypes.byref(XINPUT_VIBRATION(speed, speed)))
+            time.sleep(seconds)
+            for i in pads:
+                self._set_state(i, ctypes.byref(XINPUT_VIBRATION(0, 0)))
+
+        threading.Thread(target=run, name="vibrate", daemon=True).start()
+
     def connected(self) -> list[int]:
         """Номера подключённых геймпадов (0–3)."""
         return [i for i in range(MAX_PADS) if self.buttons(i) is not None]
@@ -117,7 +144,8 @@ class XInput:
 
 
 class ComboWatcher(threading.Thread):
-    """Если на любом геймпаде зажаты SELECT + START дольше hold секунд — вызываем on_combo."""
+    """Если на любом геймпаде зажаты SELECT + START (combo) дольше hold секунд — вызываем on_combo.
+    exclude — кнопки, которые не должны быть нажаты вместе с combo (иначе это другая комбинация)."""
 
     def __init__(
         self,
@@ -127,6 +155,7 @@ class ComboWatcher(threading.Thread):
         hold: float = 1.5,
         combo: int = EXIT_COMBO,
         clock: Callable[[], float] = time.monotonic,
+        exclude: int = 0,
     ):
         super().__init__(name="ComboWatcher", daemon=True)
         self._read = read_buttons
@@ -134,6 +163,7 @@ class ComboWatcher(threading.Thread):
         self._on_combo = on_combo
         self._hold = hold
         self._combo = combo
+        self._exclude = exclude
         self._clock = clock
         self._stopping = threading.Event()
         self._held_since: float | None = None
@@ -158,7 +188,7 @@ class ComboWatcher(threading.Thread):
             if buttons is None:
                 self._missing_until[index] = now + 2.0
                 continue
-            if buttons & self._combo == self._combo:
+            if buttons & self._combo == self._combo and not buttons & self._exclude:
                 pressed = True
         if not pressed:
             self._held_since = None

@@ -205,7 +205,8 @@ def choose(splash, xinput, title: str, items: list[str], timeout: float = 120.0,
            adjust: Callable[[int, int], list[str]] | None = None,
            music: Callable[[], int | None] | None = None, busy: Callable[[], bool] = lambda: False,
            descriptions: list[str] | None = None, hints: list | None = None,
-           cursor_pos: Callable[[], tuple[int, int]] = _cursor, triangle: bool = False) -> int | None:
+           cursor_pos: Callable[[], tuple[int, int]] = _cursor, triangle: bool = False,
+           cross: bool = False) -> int | None:
     """Показать меню и дождаться выбора.
 
     Номер пункта; None — «назад» или никто ничего не выбрал; CANCELLED — меню закрыли снаружи.
@@ -214,6 +215,7 @@ def choose(splash, xinput, title: str, items: list[str], timeout: float = 120.0,
     adjust — меню настроек: ←/→ и ✕ меняют значение пункта (adjust(номер, -1 / +1 / 0 для ✕) → новые подписи),
     меню остаётся открытым до «назад».
     triangle — △ вместо ✕: ✕ ничего не делает, а △ возвращает TRIANGLE + номер пункта (обнулить в статистике).
+    cross — вместе с triangle: ✕ всё же выбирает пункт (в статистике ✕ открывает снимки игры).
     music — что открыть по R2 (плеер); после него меню возвращается. timeout отсчитывается от последнего
     нажатия, и пока busy() (например, играет музыка) меню само не закрывается.
     """
@@ -290,7 +292,7 @@ def choose(splash, xinput, title: str, items: list[str], timeout: float = 120.0,
                 log.info("△ на пункте: %s", items[menu.selected])
                 _play(splash, "ok")
                 return TRIANGLE + menu.selected
-            if action == "ok" and not triangle:
+            if action == "ok" and (not triangle or cross):
                 log.info("Выбрано: %s", items[menu.selected])
                 _play(splash, "ok")
                 return menu.selected
@@ -314,8 +316,10 @@ def choose(splash, xinput, title: str, items: list[str], timeout: float = 120.0,
 
 def read(splash, xinput, pages: list[dict], keyboard: Callable[[int], bool] = _keyboard,
          clock: Callable[[], float] = time.monotonic, sleep: Callable[[float], None] = time.sleep,
-         timeout: float = 1800.0) -> int | None:
-    """Книжка (reader.py): ←/→ (и ✕) листают страницы, ○ — назад. None — назад, CANCELLED — закрыли снаружи."""
+         timeout: float = 1800.0, triangle: Callable[[int], list[dict] | int | None] | None = None) -> int | None:
+    """Книжка (reader.py): ←/→ (и ✕) листают страницы, ○ — назад. None — назад, CANCELLED — закрыли снаружи.
+    triangle(номер страницы) — что делать по △ (удалить снимок в галерее): новый список страниц
+    (пустой — книжка закрывается), None — ничего не поменялось, CANCELLED — меню закрыли."""
     if not pages:
         return None
     menu = Menu(1, read_controls(xinput, keyboard))
@@ -346,6 +350,19 @@ def read(splash, xinput, pages: list[dict], keyboard: Callable[[int], bool] = _k
             elif action == "back":
                 _play(splash, "back")
                 return None
+            elif action == "triangle" and triangle is not None:
+                _play(splash, "ok")
+                fresh = triangle(index)
+                _active.set()  # вопрос «Удалить?» — отдельное меню, оно сняло этот флаг
+                if fresh == CANCELLED:
+                    return CANCELLED
+                if fresh is not None:
+                    if not fresh:
+                        return None
+                    pages = fresh
+                    index = min(index, len(pages) - 1)
+                menu.forget(read_controls(xinput, keyboard))
+                show(1)
             sleep(0.04)
         return None
     finally:

@@ -61,7 +61,7 @@ class StatsMenuTests(unittest.TestCase):
         asked = []
         answers = []
 
-        def menu(title, items, adjust=None, hints=None, triangle=False):
+        def menu(title, items, adjust=None, hints=None, triangle=False, cross=False):
             asked.append((title, items, console.describe(title, items)))
             return answers.pop(0)
 
@@ -79,6 +79,43 @@ class StatsMenuTests(unittest.TestCase):
         self.assertEqual(asked[2][0], "Статистика")       # ✕ — ничего не обнулило
         self.assertEqual(asked[3][0], "Обнулить «MGS2»?")
         self.assertEqual(asked[-2][1], ["Пока ничего не сыграно"])
+
+    def test_cross_opens_screenshots_of_the_game(self):
+        from tests.test_console import FakeEmulators
+        lib = Library.from_dict({"games": [
+            {"id": "mgs2", "title": "MGS2", "platform": "ps2", "discs": [{"label": "MGS2", "image": "a.iso"}]},
+        ]}, Path("C:/ssd"))
+        clock = Clock()
+        stats = StatsStore(None, clock=clock)
+        asked, opened, answers = [], [], []
+
+        def menu(title, items, adjust=None, hints=None, triangle=False, cross=False):
+            asked.append((title, items, console.describe(title, items), hints, cross))
+            return answers.pop(0)
+
+        console = Console(lib, FakeEmulators(), watch_process=lambda s: None, menu=menu, stats=stats,
+                          gallery=lambda title: opened.append(title),
+                          shot_count=lambda title: {"MGS2": 3, None: 3}.get(title, 0))
+        console.handle(DiscInserted("E:", "MGS2"))
+        clock.t += 600
+        console.handle(ExitRequested("тест"))
+        # главное меню → Статистика → ✕ на MGS2 (снимки) → ✕ на «Всего» (все снимки) → назад → закрыть
+        answers[:] = [1, 1, 0, None, None]
+        console.handle(OpenHome("RESET"))
+        self.assertEqual(opened, ["MGS2", None])
+        title, _items, desc, hints, cross = asked[1]
+        self.assertTrue(cross)
+        self.assertIn(("снимки", "cross"), hints)
+        self.assertTrue(desc[1].endswith("· 3 снимка"))
+
+    def test_shots_note_plural(self):
+        from shadowmoses.console import shots_note
+        self.assertEqual(shots_note(0), "")
+        self.assertEqual(shots_note(1), " · 1 снимок")
+        self.assertEqual(shots_note(3), " · 3 снимка")
+        self.assertEqual(shots_note(5), " · 5 снимков")
+        self.assertEqual(shots_note(12), " · 12 снимков")
+        self.assertEqual(shots_note(21), " · 21 снимок")
 
 
 if __name__ == "__main__":

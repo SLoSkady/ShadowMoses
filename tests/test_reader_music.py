@@ -82,6 +82,22 @@ class ReadTests(unittest.TestCase):
         self.assertIsNone(result)
         self.assertEqual(splash.pages, [("1 / 3", 1), ("2 / 3", 1), ("3 / 3", 1), ("2 / 3", -1)])
 
+    def test_triangle_deletes_page_and_last_one_closes(self):
+        splash = FakeSplash()
+        pages = [{"kind": "photo", "n": 1}, {"kind": "photo", "n": 2}]
+        asked = []
+
+        def delete(index):
+            asked.append(index)
+            del pages[index]
+            return list(pages)
+
+        keyboard, sleep = keys([{picker.VK_RIGHT}, {picker.VK_BACK}, {picker.VK_BACK}])
+        result = picker.read(splash, None, list(pages), keyboard=keyboard, sleep=sleep, triangle=delete)
+        self.assertIsNone(result)                      # удалили последний снимок — галерея закрылась
+        self.assertEqual(asked, [1, 0])                # второй снимок, потом оставшийся первый
+        self.assertEqual(splash.pages, [("1 / 2", 1), ("2 / 2", 1), ("", 1)])
+
 
 class ResetWhileReadingTests(unittest.TestCase):
     def test_reset_closes_book_and_stale_presses_are_dropped(self):

@@ -14,15 +14,16 @@ from pathlib import Path
 from . import APP_NAME, __version__, picker, reader, winapi
 from .autoplay import AutoPlayBlocker
 from .console import (PS2_SYSTEM, Console, SnapshotStore, DiscInserted, DiscRemoved, ExitRequested, LaunchFromDrive, OpenHome, SessionStore,
-                      SwapPorts)
+                      SwapPorts, CONFIRM_NO)
 from .drives import DriveWatcher
 from .emulators import Emulators
-from .gamepad import SWAP_COMBO, ComboWatcher, XInput
+from .gamepad import SHOT_COMBO, SHOT_EXCLUDE, SWAP_COMBO, ComboWatcher, XInput
 from .library import Library, LibraryError
 from .padports import PadPorts
 from .paths import Layout, RootMonitor, RootNotFound, find_root
 from .music import Music
 from .reader import ReaderError
+from .screenshot import GALLERY_HINTS, SHOTS_FOLDER, Shots
 from .settings import SettingsStore
 from .stats import StatsStore
 from .splash import Splash
@@ -124,7 +125,7 @@ def main(argv: list[str] | None = None) -> int:
     music = Music(layout.music, None if args.dry_run else layout.system / "music.json",
                   volume=lambda: prefs.settings.volume / 100)
 
-    def open_menu(title, items, adjust=None, hints=None, triangle=False):
+    def open_menu(title, items, adjust=None, hints=None, triangle=False, cross=False):
         if not splash.hwnd:
             return None
         first = not splash.showing_menu  # звук открытия и музыка — только у первого экрана меню
@@ -133,7 +134,8 @@ def main(argv: list[str] | None = None) -> int:
         return picker.choose(splash, xinput, title, items, hide=False, adjust=adjust,
                              sound="open" if first else None,
                              music=lambda: picker.player(splash, xinput, music), busy=lambda: music.playing,
-                             descriptions=console.describe(title, items), hints=hints, triangle=triangle)
+                             descriptions=console.describe(title, items), hints=hints, triangle=triangle,
+                             cross=cross)
 
     def game_volume(session, follow: float = 30.0) -> None:
         """Громкость из настроек — звуку идущей игры, в микшере Windows: меняется сразу, даже посреди игры.
@@ -192,6 +194,56 @@ def main(argv: list[str] | None = None) -> int:
                 "hints": [("назад", "circle")]}
         return picker.read(splash, xinput, [page])
 
+    shots = Shots(layout.root / SHOTS_FOLDER)
+    shot_busy = threading.Lock()
+
+    def take_shot() -> None:
+        """SELECT + R1 (2 с) в игре: снимок экрана, отклик — короткая вибрация и щелчок."""
+        session = console.session
+        if session is None or not shot_busy.acquire(blocking=False):
+            return
+
+        def run() -> None:
+            try:
+                if shots.take(session.game.title) is not None:
+                    if xinput:
+                        xinput.vibrate()
+                    splash.play("ok")
+            except Exception:
+                log.exception("Снимок экрана не получился")
+            finally:
+                shot_busy.release()
+
+        threading.Thread(target=run, name="screenshot", daemon=True).start()
+
+    def show_gallery(title: str | None) -> int | None:
+        """Снимки игры (None — всех игр, новые первыми): ←/→ листать, △ удалить (с вопросом), ○ назад."""
+        def pages() -> list[dict]:
+            found = shots.list(title)
+            return [{"kind": "photo", "path": str(shot.path), "shot": shot, "hints": GALLERY_HINTS,
+                     "caption": f"{shot.game}  · {time.strftime('%d.%m.%Y %H:%M', time.localtime(shot.taken))}"}
+                    for shot in found]
+
+        def delete(index: int, current: list[dict]):
+            answer = picker.choose(splash, xinput, "Удалить снимок?", [CONFIRM_NO, "Да, удалить"], hide=False,
+                                   sound=None, descriptions=["", "Снимок пропадёт насовсем"])
+            if answer == picker.CANCELLED:
+                return picker.CANCELLED
+            if answer != 1:
+                return current
+            Shots.delete(current[index]["shot"])
+            return pages()
+
+        state = {"pages": pages()}
+
+        def on_triangle(index: int):
+            fresh = delete(index, state["pages"])
+            if isinstance(fresh, list):
+                state["pages"] = fresh
+            return fresh
+
+        return picker.read(splash, xinput, state["pages"], triangle=on_triangle)
+
     def read_document(game) -> int | None:
         try:
             pages = splash.paginate(reader.load(game.document))
@@ -225,6 +277,8 @@ def main(argv: list[str] | None = None) -> int:
         snapshots=None if args.dry_run else SnapshotStore(layout.runtime / "snapshots.json"),
         stats=console_stats,
         about=show_about,
+        gallery=show_gallery,
+        shot_count=shots.count,
         settings=prefs,
         on_settings_changed=settings_changed,
         on_game_started=game_volume,
@@ -278,6 +332,16 @@ def main(argv: list[str] | None = None) -> int:
         on_combo=lambda: console.post(SwapPorts("геймпад: SELECT + L1 + R1")),
         hold=2.0,
         combo=SWAP_COMBO,
+    )
+
+    shot_combo = ComboWatcher(
+        xinput.buttons if xinput else None,
+        # только в игре и когда меню не открыто (в меню SELECT + R1 ничего не значат)
+        is_active=lambda: console.session is not None and not splash.showing_menu,
+        on_combo=take_shot,
+        hold=2.0,
+        combo=SHOT_COMBO,
+        exclude=SHOT_EXCLUDE,
     )
 
     exit_code = 0
@@ -370,6 +434,7 @@ def main(argv: list[str] | None = None) -> int:
         threading.Thread(target=resume, name="resume", daemon=True).start()
     combo.start()
     swap_combo.start()
+    shot_combo.start()
     monitor.start()
     if args.quit_after:
         timer = threading.Timer(args.quit_after, tray.close)
@@ -399,6 +464,7 @@ def main(argv: list[str] | None = None) -> int:
         music.close()
         splash.destroy()
         monitor.stop()
+        shot_combo.stop()
         swap_combo.stop()
         combo.stop()
         watcher.stop()
