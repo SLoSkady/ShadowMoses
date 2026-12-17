@@ -159,6 +159,9 @@ IID_IDXGIDevice = "{54EC77FA-1377-44E6-8C32-88FD5F44C84C}"
 IID_IDXGIOutput1 = "{00CDDEA8-939B-4B83-A340-A685226666CC}"
 IID_ID3D11Texture2D = "{6F15AAF2-D208-4E89-9AB4-489535D34F9C}"
 DXGI_FORMAT_B8G8R8A8_UNORM = 87
+# все раскладки «синий, зелёный, красный, байт» — та же память, что у GDI (X — байт не используется; SRGB — те же
+# байты, иначе только толкуются цвета); Rising отдаёт 88 (B8G8R8X8)
+BGRA_FORMATS = {87, 88, 91, 93}
 D3D11_USAGE_STAGING, D3D11_CPU_ACCESS_READ, D3D11_MAP_READ = 3, 0x20000, 1
 DXGI_ERROR_WAIT_TIMEOUT = 0x887A0027
 HR = ctypes.HRESULT
@@ -253,7 +256,7 @@ def capture_dxgi(monitor, timeout_ms: int = 500) -> Frame | None:
             objs.append(texture)
             desc = D3D11_TEXTURE2D_DESC()
             _vcall(texture, 10, None, ctypes.pointer(desc))             # ID3D11Texture2D::GetDesc
-            if desc.Format != DXGI_FORMAT_B8G8R8A8_UNORM:
+            if desc.Format not in BGRA_FORMATS:
                 log.info("Снимок через DXGI: формат кадра %d — беру обычный способ", desc.Format)
                 return None
             stage_desc = D3D11_TEXTURE2D_DESC(desc.Width, desc.Height, 1, 1, desc.Format, 1, 0,
@@ -346,7 +349,8 @@ def capture(hwnd=None) -> Frame | None:
                 if alt is not None and not is_black(alt) and not is_blank(alt):
                     log.info("Снимок: экран чёрный, взял картинку окна игры (PrintWindow)")
                     return alt
-        return frame
+        log.warning("Снимок: ни один способ не дал картинку (кадр пустой) — не сохраняю")
+        return None
     finally:
         if prev:
             user32.SetThreadDpiAwarenessContext(prev)

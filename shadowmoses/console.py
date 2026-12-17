@@ -238,6 +238,7 @@ class Console:
         stats: StatsStore | None = None,
         about: Callable[[], int | None] = lambda: None,
         gallery: Callable[[], int | None] = lambda: None,
+        totals: Callable[[], int | None] = lambda: None,
         shot_count: Callable[[str | None], int] = lambda title: 0,
     ):
         self._library = library
@@ -264,6 +265,7 @@ class Console:
         self._about = about  # страница «Об этой консоли»: None — назад, CANCELLED — меню закрыли
         self._gallery = gallery  # «Снимки экрана» (сетка превью): None — назад, CANCELLED — меню закрыли
         self._shot_count = shot_count  # сколько снимков у игры (None — всего)
+        self._totals = totals  # «Всего»: итоги в цифрах — None — назад, CANCELLED — меню закрыли
         self._stat_session: int | None = None  # id сессии, время которой сейчас считается
         self._adopting = False  # игру подхватили после перезапуска программы — это не новый запуск
         self._extra_desc: dict[str, str] = {}  # подсказки к пунктам, которые собираются на ходу (статистика)
@@ -528,7 +530,7 @@ class Console:
                  f"{shots_note(shots)[3:].capitalize()} · ✕ — открыть" if shots else SHOTS_HELP)]
             if rows:
                 entries.append((None, f"Всего  · {duration(sum(v.get('seconds', 0) for _k, v in rows))}",
-                                "Сколько сыграно во все игры вместе"))
+                                "Итоги в цифрах: время, запуски, любимая игра"))
             for game_id, entry in rows:
                 game = self._library.game(game_id)
                 title = game.title if game else entry.get("title") or game_id
@@ -550,6 +552,8 @@ class Console:
                 return True
             if choice < TRIANGLE:
                 if choice == 0 and self._gallery() == CANCELLED_MENU:  # и пустая: там «Снимков пока нет»
+                    return True
+                if choice == 1 and rows and self._totals() == CANCELLED_MENU:
                     return True
                 continue  # ✕ на игре ничего не делает — обнуляет только △ (с подтверждением)
             if choice - TRIANGLE == 0 or choice - TRIANGLE >= len(entries):

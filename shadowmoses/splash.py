@@ -97,6 +97,7 @@ LIGHT = ("Bahnschrift Light SemiCondensed", "Bahnschrift", "Segoe UI Light", "Se
 SEMILIGHT = ("Bahnschrift SemiLight SemiCondensed", "Bahnschrift", "Segoe UI Semilight", "Segoe UI")
 
 INSERT_DISC = "Вставьте диск, чтобы начать игру"
+SOUND_FALLBACK = {"shot": "ok"}  # нет своего звука в теме (shot.wav) — играет этот"
 PLAY_PREFIX = "Играть: "  # пункт главного меню, когда диск уже в приводе — тогда «Вставьте диск» не пишем
 NO_SHOTS = "Снимков пока нет"
 NO_SHOTS_HELP = "Зажмите SELECT + R1 в игре на 2 секунды — снимок появится здесь"
@@ -1131,7 +1132,7 @@ class Painter:
             for i, (value, label) in enumerate(items):
                 cx = (reader.TEXT_X + (i % cols) * 360) * s
                 cy = (230 + (i // cols) * 170) * s
-                g.text(value, g.font(SEMILIGHT, 76 * s), TEXT, cx, cy, 340 * s, 90 * s)
+                g.text(value, self._fit(g, value, SEMILIGHT, 76 * s, 330 * s), TEXT, cx, cy, 340 * s, 90 * s)
                 g.paragraph(label, g.font(LIGHT, 24 * s), HINT_COLOR, cx + 4 * s, cy + 92 * s, 300 * s, 70 * s)
         else:
             head_color = HINT_COLOR if page.get("cont") else TEXT
@@ -1545,7 +1546,7 @@ class Splash:
         из этой памяти, а вариантов всего несколько (4 звука × 5 громкостей)."""
         key = (name, round(volume * 100))
         if key not in self._sounds:
-            path = self.theme.sound(name)
+            path = self.theme.sound(name) or self.theme.sound(SOUND_FALLBACK.get(name, name))
             if path is None:
                 return None
             data = scaled_wav(path.read_bytes(), volume)

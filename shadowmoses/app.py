@@ -209,7 +209,7 @@ def main(argv: list[str] | None = None) -> int:
                 if shots.take(session.game.title) is not None:
                     if xinput:
                         xinput.vibrate()
-                    splash.play("ok")
+                    splash.play("shot")  # затвор фотоаппарата (theme/shot.wav)
             except Exception:
                 log.exception("Снимок экрана не получился")
             finally:
@@ -304,6 +304,32 @@ def main(argv: list[str] | None = None) -> int:
                 if ask_delete(found[index]) == "cancel":
                     return picker.CANCELLED
 
+    def show_totals() -> int | None:
+        """«Всего» в статистике: итоги в цифрах (время, запуски, любимая игра, последняя, снимки)."""
+        from .stats import duration
+        rows = console_stats.items()
+        if not rows:
+            return None
+
+        def name(game_id, entry) -> str:
+            game = library.game(game_id)
+            return game.title if game else entry.get("title") or game_id
+
+        fav_id, fav = rows[0]  # items() уже отсортированы по времени
+        last_id, last = max(rows, key=lambda kv: kv[1].get("last", 0))
+        shots_n = shots.count()
+        items = [
+            [duration(sum(v.get("seconds", 0) for _k, v in rows)), "сыграно во все игры вместе"],
+            [str(sum(v.get("launches", 0) for _k, v in rows)), "запусков игр"],
+            [str(sum(1 for _k, v in rows if v.get("seconds", 0) >= 60)), "игр, в которые играли"],
+            [duration(fav.get("seconds", 0)), f"любимая — «{name(fav_id, fav)}»"],
+            [time.strftime("%d.%m", time.localtime(last.get("last", 0))) if last.get("last") else "—",
+             f"последний раз — «{name(last_id, last)}»"],
+            [str(shots_n), "снимков экрана"],
+        ]
+        page = {"kind": "numbers", "title": "Всего", "items": items, "hints": [("назад", "circle")]}
+        return picker.read(splash, xinput, [page])
+
     def read_document(game) -> int | None:
         try:
             pages = splash.paginate(reader.load(game.document))
@@ -338,6 +364,7 @@ def main(argv: list[str] | None = None) -> int:
         stats=console_stats,
         about=show_about,
         gallery=show_gallery,
+        totals=show_totals,
         shot_count=shots.count,
         settings=prefs,
         on_settings_changed=settings_changed,

@@ -112,6 +112,23 @@ class StatsMenuTests(unittest.TestCase):
         self.assertTrue(asked[1][2][0].startswith("3 снимка"))
         self.assertTrue(asked[1][3])
 
+    def test_total_row_opens_totals(self):
+        from tests.test_console import FakeEmulators
+        lib = Library.from_dict({"games": [
+            {"id": "mgs2", "title": "MGS2", "platform": "ps2", "discs": [{"label": "MGS2", "image": "a.iso"}]},
+        ]}, Path("C:/ssd"))
+        clock = Clock()
+        stats = StatsStore(None, clock=clock)
+        opened, answers = [], []
+        console = Console(lib, FakeEmulators(), watch_process=lambda s: None, stats=stats,
+                          menu=lambda title, items, **kw: answers.pop(0), totals=lambda: opened.append("totals"))
+        console.handle(DiscInserted("E:", "MGS2"))
+        clock.t += 600
+        console.handle(ExitRequested("тест"))
+        answers[:] = [1, 1, None, None]  # главное → Статистика → ✕ на «Всего» → назад → закрыть
+        console.handle(OpenHome("RESET"))
+        self.assertEqual(opened, ["totals"])
+
     def test_shots_note_plural(self):
         from shadowmoses.console import shots_note
         self.assertEqual(shots_note(0), "")
