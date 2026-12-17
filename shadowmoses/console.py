@@ -85,7 +85,9 @@ ABOUT_TITLE = "Об этой консоли"
 CANCELLED_MENU = -1  # как picker.CANCELLED: меню закрыли снаружи (RESET)
 STATS_EMPTY = "Пока ничего не сыграно"
 STATS_HINTS = [("назад", "circle"), ("обнулить", "triangle")]
-STATS_SHOT_HINTS = [("назад", "circle"), ("обнулить", "triangle"), ("снимки", "cross")]
+STATS_SHOT_HINTS = [("назад", "circle"), ("обнулить", "triangle"), ("выбрать", "cross")]
+SHOTS_TITLE = "Снимки экрана"
+SHOTS_HELP = "Зажмите SELECT + R1 в игре на 2 секунды — снимок появится здесь"
 TRIANGLE = 1000  # как picker.TRIANGLE: в статистике нажали △ на пункте
 GAME_RESUME, GAME_EXIT = "resume", "exit"
 CONFIRM_NO = "Нет, вернуться"
@@ -235,7 +237,7 @@ class Console:
         on_game_started: Callable[[Session], None] = lambda session: None,
         stats: StatsStore | None = None,
         about: Callable[[], int | None] = lambda: None,
-        gallery: Callable[[str | None], int | None] = lambda title: None,
+        gallery: Callable[[], int | None] = lambda: None,
         shot_count: Callable[[str | None], int] = lambda title: 0,
     ):
         self._library = library
@@ -260,7 +262,7 @@ class Console:
         self.home_open = False  # сейчас на экране главный список меню (не подменю и не игра)
         self._stats = stats  # сколько сыграно в каждую игру
         self._about = about  # страница «Об этой консоли»: None — назад, CANCELLED — меню закрыли
-        self._gallery = gallery  # снимки игры (None — всех игр): None — назад, CANCELLED — меню закрыли
+        self._gallery = gallery  # «Снимки экрана» (сетка превью): None — назад, CANCELLED — меню закрыли
         self._shot_count = shot_count  # сколько снимков у игры (None — всего)
         self._stat_session: int | None = None  # id сессии, время которой сейчас считается
         self._adopting = False  # игру подхватили после перезапуска программы — это не новый запуск
@@ -515,42 +517,43 @@ class Console:
             return
 
     def _stats_menu(self) -> bool:
-        """«Статистика»: время по играм, ✕ — снимки экрана игры, △ — обнулить (с подтверждением).
-        True — меню закрыли снаружи."""
+        """«Статистика»: первым — «Снимки экрана» (✕ — сетка превью), дальше время по играм,
+        △ на игре — обнулить (с подтверждением). True — меню закрыли снаружи."""
         while True:
             rows = self._stats.items()
-            # (id игры или None для «Всего», подпись, подсказка, название для снимков, сколько снимков)
-            entries: list[tuple[str | None, str, str, str | None, int]] = []
-            total_shots = self._shot_count(None)
+            shots = self._shot_count(None)
+            # (id игры или None для «Всего», подпись, подсказка); первая строка — снимки экрана
+            entries: list[tuple[str | None, str, str]] = [
+                (SHOTS_TITLE, f"{SHOTS_TITLE}  · {shots}" if shots else SHOTS_TITLE,
+                 f"{shots_note(shots)[3:].capitalize()} · ✕ — открыть" if shots else SHOTS_HELP)]
             if rows:
                 entries.append((None, f"Всего  · {duration(sum(v.get('seconds', 0) for _k, v in rows))}",
-                                "Сколько сыграно во все игры вместе" + shots_note(total_shots), None, total_shots))
+                                "Сколько сыграно во все игры вместе"))
             for game_id, entry in rows:
                 game = self._library.game(game_id)
                 title = game.title if game else entry.get("title") or game_id
                 last = time.strftime("%d.%m в %H:%M", time.localtime(entry.get("last", 0))) if entry.get("last") else "—"
                 launches = entry.get("launches", 0)
-                shots = self._shot_count(title)
                 entries.append((game_id, f"{title}  · {duration(entry.get('seconds', 0))}",
-                                f"Запусков: {launches} · последний раз: {last}" + shots_note(shots), title, shots))
-            texts = [e[1] for e in entries] or [STATS_EMPTY]
+                                f"Запусков: {launches} · последний раз: {last}"))
+            texts = [e[1] for e in entries]
+            if not rows:
+                texts.append(STATS_EMPTY)
             self._extra_desc = {e[1]: e[2] for e in entries}
             try:
-                choice = self._menu(STATS_TITLE, texts, hints=STATS_SHOT_HINTS if total_shots else STATS_HINTS,
-                                    triangle=True, cross=bool(total_shots))
+                choice = self._menu(STATS_TITLE, texts, hints=STATS_SHOT_HINTS, triangle=True, cross=True)
             finally:
                 self._extra_desc = {}
             if choice is None:
                 return False
             if choice < 0:
                 return True
-            if not entries:
-                continue
             if choice < TRIANGLE:
-                _id, _text, _desc, shot_title, shots = entries[choice]
-                if shots and self._gallery(shot_title) == CANCELLED_MENU:
+                if choice == 0 and shots and self._gallery() == CANCELLED_MENU:
                     return True
-                continue  # снимков нет — ✕ ничего не делает; обнуляет только △ (с подтверждением)
+                continue  # ✕ на игре ничего не делает — обнуляет только △ (с подтверждением)
+            if choice - TRIANGLE == 0 or choice - TRIANGLE >= len(entries):
+                continue  # △ на «Снимках экрана» (или на «Пока ничего не сыграно») — нечего обнулять
             game_id, text = entries[choice - TRIANGLE][:2]
             name = text.split("  · ")[0]
             question = "Обнулить всю статистику?" if game_id is None else f"Обнулить «{name}»?"

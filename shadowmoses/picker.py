@@ -316,14 +316,18 @@ def choose(splash, xinput, title: str, items: list[str], timeout: float = 120.0,
 
 def read(splash, xinput, pages: list[dict], keyboard: Callable[[int], bool] = _keyboard,
          clock: Callable[[], float] = time.monotonic, sleep: Callable[[float], None] = time.sleep,
-         timeout: float = 1800.0, triangle: Callable[[int], list[dict] | int | None] | None = None) -> int | None:
+         timeout: float = 1800.0, triangle: Callable[[int], list[dict] | int | None] | None = None,
+         start: int = 0, position: list | None = None) -> int | None:
     """Книжка (reader.py): ←/→ (и ✕) листают страницы, ○ — назад. None — назад, CANCELLED — закрыли снаружи.
     triangle(номер страницы) — что делать по △ (удалить снимок в галерее): новый список страниц
-    (пустой — книжка закрывается), None — ничего не поменялось, CANCELLED — меню закрыли."""
+    (пустой — книжка закрывается), None — ничего не поменялось, CANCELLED — меню закрыли.
+    start — с какой страницы открыть; position — сюда (position[0]) пишется, на какой странице закрыли."""
     if not pages:
         return None
     menu = Menu(1, read_controls(xinput, keyboard))
-    index = 0
+    index = max(0, min(start, len(pages) - 1))
+    if position is not None:
+        position[:] = [index]
 
     def show(direction: int) -> None:
         splash.show_page(pages[index], f"{index + 1} / {len(pages)}" if len(pages) > 1 else "", direction)
@@ -347,6 +351,8 @@ def read(splash, xinput, pages: list[dict], keyboard: Callable[[int], bool] = _k
                 index -= 1
                 _play(splash, "move")
                 show(-1)
+            if position is not None:
+                position[:] = [index]
             elif action == "back":
                 _play(splash, "back")
                 return None
@@ -361,8 +367,62 @@ def read(splash, xinput, pages: list[dict], keyboard: Callable[[int], bool] = _k
                         return None
                     pages = fresh
                     index = min(index, len(pages) - 1)
+                    if position is not None:
+                        position[:] = [index]
                 menu.forget(read_controls(xinput, keyboard))
                 show(1)
+            sleep(0.04)
+        return None
+    finally:
+        _active.clear()
+        _cancel.clear()
+
+
+def grid(splash, xinput, count: int, cols: int, show: Callable[[int], None], start: int = 0,
+         keyboard: Callable[[int], bool] = _keyboard, clock: Callable[[], float] = time.monotonic,
+         sleep: Callable[[float], None] = time.sleep, timeout: float = 1800.0):
+    """Сетка превью (снимки экрана): стрелки ходят по сетке, show(номер) рисует её с выбранным.
+    → ("ok" | "square" | "triangle", номер) — что нажали и на чём; None — ○ назад; CANCELLED — закрыли снаружи."""
+    if count <= 0:
+        return None
+    # Menu листает ↑/↓ на ±1 по кругу; чтобы направление читалось однозначно, держим его «посередине»
+    middle = 1 << 20
+    menu = Menu(2 * middle, read_controls(xinput, keyboard), side_repeat=(Menu.REPEAT_DELAY, Menu.REPEAT_EVERY))
+    index = max(0, min(start, count - 1))
+    show(index)
+    deadline = clock() + timeout
+    _cancel.clear()
+    _active.set()
+    try:
+        while clock() < deadline:
+            if _cancel.is_set():
+                return CANCELLED
+            menu.selected = middle
+            action = menu.feed(read_controls(xinput, keyboard))
+            if action is not None:
+                deadline = clock() + timeout
+            moved = index
+            if action == "move":  # ↑/↓ — строка вверх/вниз
+                if menu.selected > middle:
+                    last_row = (count - 1) // cols
+                    if index // cols < last_row:
+                        moved = min(index + cols, count - 1)  # в неполную нижнюю строку — на последний снимок
+                elif index - cols >= 0:
+                    moved = index - cols
+            elif action == "left" and index % cols > 0:
+                moved = index - 1
+            elif action == "right" and index % cols < cols - 1 and index + 1 < count:
+                moved = index + 1
+            elif action in ("ok", "square", "triangle"):
+                _play(splash, "ok")
+                return action, index
+            elif action == "back":
+                _play(splash, "back")
+                return None
+            if moved != index:
+                index = moved
+                _play(splash, "move")
+                show(index)
             sleep(0.04)
         return None
     finally:

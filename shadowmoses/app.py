@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import logging
 import os
+import subprocess
 import sys
 import threading
 import time
@@ -23,7 +24,7 @@ from .padports import PadPorts
 from .paths import Layout, RootMonitor, RootNotFound, find_root
 from .music import Music
 from .reader import ReaderError
-from .screenshot import GALLERY_HINTS, SHOTS_FOLDER, Shots
+from .screenshot import GALLERY_HINTS, GRID_COLS, GRID_HINTS, GRID_ROWS, SHOTS_FOLDER, Shots
 from .settings import SettingsStore
 from .stats import StatsStore
 from .splash import Splash
@@ -216,33 +217,91 @@ def main(argv: list[str] | None = None) -> int:
 
         threading.Thread(target=run, name="screenshot", daemon=True).start()
 
-    def show_gallery(title: str | None) -> int | None:
-        """Снимки игры (None — всех игр, новые первыми): ←/→ листать, △ удалить (с вопросом), ○ назад."""
+    def shot_caption(shot) -> str:
+        return f"{shot.game}  · {time.strftime('%d.%m.%Y %H:%M', time.localtime(shot.taken))}"
+
+    def ask_delete(shot) -> str:
+        """«Удалить снимок?» — "yes" (удалён) / "no" / "cancel" (меню закрыли RESET)."""
+        answer = picker.choose(splash, xinput, "Удалить снимок?", [CONFIRM_NO, "Да, удалить"], hide=False,
+                               sound=None, descriptions=["", "Снимок пропадёт насовсем"])
+        if answer == picker.CANCELLED:
+            return "cancel"
+        if answer != 1:
+            return "no"
+        shots.delete(shot)
+        return "yes"
+
+    def open_folder(shot) -> None:
+        """□ в сетке: меню закрывается, открывается Проводник с выделенным снимком."""
+        def run() -> None:
+            time.sleep(0.5)  # меню успевает погаснуть и отпустить клавиатуру
+            try:
+                subprocess.Popen(["explorer", "/select,", str(shot.path)])
+            except OSError as e:
+                log.warning("Не открыть папку снимков: %s", e)
+
+        threading.Thread(target=run, name="open-shots", daemon=True).start()
+
+    def show_photo(found: list, index: int) -> tuple[int | None, int]:
+        """Снимок на весь экран (в меню): ←/→ листать, △ удалить, ○ назад. → (итог read, где остановились)."""
         def pages() -> list[dict]:
-            found = shots.list(title)
-            return [{"kind": "photo", "path": str(shot.path), "shot": shot, "hints": GALLERY_HINTS,
-                     "caption": f"{shot.game}  · {time.strftime('%d.%m.%Y %H:%M', time.localtime(shot.taken))}"}
-                    for shot in found]
+            return [{"kind": "photo", "path": str(s.path), "shot": s, "hints": GALLERY_HINTS,
+                     "caption": shot_caption(s)} for s in found]
 
-        def delete(index: int, current: list[dict]):
-            answer = picker.choose(splash, xinput, "Удалить снимок?", [CONFIRM_NO, "Да, удалить"], hide=False,
-                                   sound=None, descriptions=["", "Снимок пропадёт насовсем"])
-            if answer == picker.CANCELLED:
+        current = {"pages": pages()}
+
+        def on_triangle(i: int):
+            answer = ask_delete(current["pages"][i]["shot"])
+            if answer == "cancel":
                 return picker.CANCELLED
-            if answer != 1:
-                return current
-            Shots.delete(current[index]["shot"])
-            return pages()
+            if answer == "no":
+                return current["pages"]
+            found[:] = shots.list()
+            current["pages"] = pages()
+            return current["pages"]
 
-        state = {"pages": pages()}
+        where = [index]
+        result = picker.read(splash, xinput, current["pages"], triangle=on_triangle, start=index, position=where)
+        return result, where[0]
 
-        def on_triangle(index: int):
-            fresh = delete(index, state["pages"])
-            if isinstance(fresh, list):
-                state["pages"] = fresh
-            return fresh
+    def show_gallery() -> int | None:
+        """«Снимки экрана» в статистике: сетка превью (новые первыми). ✕ — на весь экран, □ — папка
+        в Проводнике, △ — удалить (с вопросом), ○ — назад."""
+        index = 0
+        while True:
+            found = shots.list()
+            if not found:
+                return None
+            index = min(index, len(found) - 1)
+            thumbs = [shots.thumb(s) for s in found]
 
-        return picker.read(splash, xinput, state["pages"], triangle=on_triangle)
+            def page(i: int) -> dict:
+                return {"kind": "grid", "thumbs": [str(t) if t else "" for t in thumbs], "selected": i,
+                        "cols": GRID_COLS, "rows": GRID_ROWS, "caption": shot_caption(found[i]), "hints": GRID_HINTS}
+
+            shown = {"first": True}
+
+            def show(i: int) -> None:
+                if shown["first"]:
+                    shown["first"] = False
+                    splash.show_page(page(i), f"{i + 1} / {len(found)}")
+                else:
+                    splash.update_page(page(i), f"{i + 1} / {len(found)}")
+
+            result = picker.grid(splash, xinput, len(found), GRID_COLS, show, start=index)
+            if result is None or result == picker.CANCELLED:
+                return result
+            action, index = result
+            if action == "ok":
+                outcome, index = show_photo(found, index)
+                if outcome == picker.CANCELLED:
+                    return outcome
+            elif action == "square":
+                open_folder(found[index])
+                return picker.CANCELLED  # меню закрывается целиком — дальше Проводник
+            elif action == "triangle":
+                if ask_delete(found[index]) == "cancel":
+                    return picker.CANCELLED
 
     def read_document(game) -> int | None:
         try:

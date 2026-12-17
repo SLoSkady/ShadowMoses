@@ -133,15 +133,28 @@ def scroll_first(count: int, selected: int) -> int:
     return min(max(0, selected - VISIBLE_ROWS // 2), count - VISIBLE_ROWS)
 
 
-def menu_rows(width: int, height: int, count: int, selected: int) -> list[tuple[int, tuple[int, int, int, int]]]:
+HOME_DESC_GAP = 132  # главное меню: подсказка к пункту на столько выше низа экрана (над «Вставьте диск»)
+
+
+def home_desc_y(width: int, height: int) -> float:
+    """Где в главном меню строка подсказки к пункту (в точках экрана)."""
+    return height - HOME_DESC_GAP * scale(width, height)
+
+
+def menu_rows(width: int, height: int, count: int, selected: int,
+              home: bool = False) -> list[tuple[int, tuple[int, int, int, int]]]:
     """Видимые пункты меню: (номер пункта, прямоугольник рамки). Отдельно — чтобы проверять в тестах.
 
     Больше VISIBLE_ROWS пунктов не помещается — список прокручивается так, чтобы выбранный был виден.
+    home — главное меню: подсказка к пункту стоит выше, над «Вставьте диск», и длинный список
+    (появился пункт «Играть») поднимается, чтобы нижний пункт не наезжал на неё.
     """
     s = scale(width, height)
     first = scroll_first(count, selected)
     rows = []
-    top = round(250 * s)
+    shown = min(count, VISIBLE_ROWS)
+    top_units = 250 if not home else min(250, home_desc_y(width, height) / s - 12 - 54 - (shown - 1) * 78)
+    top = round(top_units * s)
     step = round(78 * s)
     left, right = round(70 * s), round(760 * s)
     for n, i in enumerate(range(first, min(count, first + VISIBLE_ROWS))):
@@ -913,13 +926,18 @@ class Painter:
         """Общий слой виден настолько, насколько на экране меню (при переходе в «Загрузку» — гаснет)."""
         return min(1.0, sum(alpha for screen, alpha, _dx in plan if screen.is_menu or screen.is_page))
 
+    @staticmethod
+    def _is_home(state) -> bool:
+        """Главное меню (без заголовка) или меню со строкой внизу слева: подсказка к пункту — над этой строкой."""
+        return not state.get("title") or bool(state.get("note"))
+
     def _menu_layer(self, g, width, height, state) -> None:
         s = scale(width, height)
         title = state.get("title") or ""
         if title:
             g.text(title, g.font(LIGHT, 30 * s), HINT_COLOR, 80 * s, 150 * s, width - 160 * s, 50 * s)
         items, selected = state["items"], state.get("selected", 0)
-        rows = menu_rows(width, height, len(items), selected)
+        rows = menu_rows(width, height, len(items), selected, home=self._is_home(state))
         for i, (left, top, right, bottom) in rows:
             box = right - left - 40 * s
             g.text(items[i], self._fit(g, items[i], LIGHT, 40 * s, box), TEXT_DIM, left + 30 * s, top, box, bottom - top)
@@ -1008,9 +1026,9 @@ class Painter:
         if screen.desc_sel != selected:
             screen.desc_sel, screen.desc_since = selected, now
         k = ease((now - screen.desc_since) / DESC_FADE) * alpha
-        if not state.get("title") or state.get("note"):
-            # главное меню: над строкой «Вставьте диск» (пунктов там немного — места хватает)
-            y, w = height - 132 * s, width * 0.58
+        if self._is_home(state):
+            # главное меню: над строкой «Вставьте диск» (список поднят так, чтобы не наезжать, см. menu_rows)
+            y, w = home_desc_y(width, height), width * 0.58
         else:
             # подменю: в нижней строке, но не дальше начала подсказок кнопок справа
             y = height - 90 * s
@@ -1031,6 +1049,8 @@ class Painter:
                    50 * s)
         elif kind == "photo":
             self._photo(g, width, height, s, page)
+        elif kind == "grid":
+            self._grid(g, width, height, s, page)
         elif kind == "numbers":
             g.text(page.get("title", ""), g.font(LIGHT, 40 * s), TEXT, reader.TEXT_X * s, reader.HEAD_Y * s,
                    width, reader.HEAD_H * s)
@@ -1079,6 +1099,47 @@ class Painter:
         caption_y = top + (bottom - top + h) / 2 + 10 * s if h else bottom + 10 * s
         g.text(page.get("caption", ""), g.font(LIGHT, 24 * s), TEXT, left, caption_y, right - left, 36 * s,
                gdip.ALIGN_CENTER)
+
+    def _grid(self, g, width, height, s, page) -> None:
+        """Сетка превью снимков: cols × rows клеток 16:9, выбранная — в рамке, подпись выбранного под сеткой.
+        Длинная сетка прокручивается по строкам так, чтобы выбранная строка была видна."""
+        thumbs, selected = page.get("thumbs", []), page.get("selected", 0)
+        cols, rows = page.get("cols", 4), page.get("rows", 3)
+        gap = 20 * s
+        area_top, area_bottom = 118 * s, 590 * s
+        cell_h = (area_bottom - area_top - (rows - 1) * gap) / rows
+        cell_w = cell_h * 16 / 9
+        grid_w = cols * cell_w + (cols - 1) * gap
+        left = 80 * s + max(0.0, (width - 160 * s - grid_w) / 2)
+        total_rows = (len(thumbs) + cols - 1) // cols
+        first = min(max(0, selected // cols - (rows - 2)), max(0, total_rows - rows))
+        if first > 0 or first + rows < total_rows:  # стрелки «есть ещё» справа от сетки
+            cx = left + grid_w + 30 * s
+            arrow = max(1.5, 2 * s)
+            for show, y, d in ((first > 0, area_top + 12 * s, -1), (first + rows < total_rows, area_bottom - 12 * s, 1)):
+                if show:
+                    g.line(HINT_COLOR, cx - 12 * s, y - 6 * d * s, cx, y + 6 * d * s, arrow)
+                    g.line(HINT_COLOR, cx, y + 6 * d * s, cx + 12 * s, y - 6 * d * s, arrow)
+        for n in range(first * cols, min(len(thumbs), (first + rows) * cols)):
+            r, c = n // cols - first, n % cols
+            x, y = left + c * (cell_w + gap), area_top + r * (cell_h + gap)
+            g.rounded(x, y, cell_w, cell_h, 6 * s, fill=argb(120, 0, 0, 0))
+            image = gdip.Image.load(thumbs[n]) if thumbs[n] else None
+            if image is not None:
+                try:
+                    iw, ih = image.size()
+                    k = min(cell_w / iw, cell_h / ih)
+                    w, h = iw * k, ih * k
+                    g.image(image, round(x + (cell_w - w) / 2), round(y + (cell_h - h) / 2), round(w), round(h))
+                finally:
+                    image.close()
+            if n == selected:
+                g.rounded(x - 5 * s, y - 5 * s, cell_w + 10 * s, cell_h + 10 * s, 9 * s,
+                          outline=SELECT_LINE, width=max(2.0, 3 * s))
+            else:
+                g.rounded(x, y, cell_w, cell_h, 6 * s, outline=argb(60, 190, 220, 255), width=max(1.0, 1 * s))
+        g.text(page.get("caption", ""), self._fit(g, page.get("caption", ""), LIGHT, 26 * s, width * 0.5), TEXT,
+               80 * s, 606 * s, width * 0.5, 40 * s)
 
     def _page_images(self, g, s, images) -> None:
         if not images:
@@ -1130,7 +1191,7 @@ class Painter:
         state = screen.state
         if screen.is_menu:
             items, selected = state["items"], state.get("selected", 0)
-            row = dict(menu_rows(width, height, len(items), selected)).get(selected)
+            row = dict(menu_rows(width, height, len(items), selected, home=self._is_home(state))).get(selected)
             if row is None:
                 return
             left, top, right, bottom = row
@@ -1301,6 +1362,21 @@ class Splash:
             self._set_state({"title": "", "subtitle": "", "items": [], "selected": 0, "page": page, "pos": pos,
                              "dir": direction})
             user32.PostMessageW(self.hwnd, WM_SPLASH_SHOW, 1, 0)
+
+    def update_page(self, page: dict, pos: str) -> None:
+        """Сменить страницу на месте, без перехода (сетка снимков: рамка выбора переехала)."""
+        if not self.hwnd:
+            return
+        with self._lock:
+            screen = self._screens[-1] if self._screens and self._screens[-1].is_page else None
+            if screen is not None:
+                self._state = {**self._state, "page": page, "pos": pos}
+                screen.state = self._state
+        if screen is None:
+            self.show_page(page, pos)
+            return
+        if self._size != (0, 0):
+            self._painter.prepare(screen, *self._size)
 
     def set_status(self, status) -> None:
         """status() → часы и геймпады для строки состояния вверху справа."""

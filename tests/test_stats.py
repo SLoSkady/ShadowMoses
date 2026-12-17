@@ -71,42 +71,46 @@ class StatsMenuTests(unittest.TestCase):
         console.handle(ExitRequested("тест"))
         self.assertEqual(console.home_items()[1][1], "Статистика")
         # главное меню → Статистика → ✕ на MGS2 (ничего) → △ на MGS2 → «Нет» → △ → «Да, обнулить» → назад → закрыть
-        answers[:] = [1, 1, 1001, 0, 1001, 1, None, None]
+        # (строка 0 — «Снимки экрана», 1 — «Всего», 2 — MGS2)
+        answers[:] = [1, 2, 1002, 0, 1002, 1, None, None]
         console.handle(OpenHome("RESET"))
         stats_screen = asked[1]
-        self.assertEqual(stats_screen[1], ["Всего  · 3 ч", "MGS2  · 3 ч"])
-        self.assertTrue(stats_screen[2][1].startswith("Запусков: 1"))
+        self.assertEqual(stats_screen[1], ["Снимки экрана", "Всего  · 3 ч", "MGS2  · 3 ч"])
+        self.assertTrue(stats_screen[2][2].startswith("Запусков: 1"))
         self.assertEqual(asked[2][0], "Статистика")       # ✕ — ничего не обнулило
         self.assertEqual(asked[3][0], "Обнулить «MGS2»?")
-        self.assertEqual(asked[-2][1], ["Пока ничего не сыграно"])
+        self.assertEqual(asked[-2][1], ["Снимки экрана", "Пока ничего не сыграно"])
 
-    def test_cross_opens_screenshots_of_the_game(self):
+    def test_screenshots_entry_opens_gallery(self):
         from tests.test_console import FakeEmulators
         lib = Library.from_dict({"games": [
             {"id": "mgs2", "title": "MGS2", "platform": "ps2", "discs": [{"label": "MGS2", "image": "a.iso"}]},
         ]}, Path("C:/ssd"))
-        clock = Clock()
-        stats = StatsStore(None, clock=clock)
+        stats = StatsStore(None, clock=Clock())
         asked, opened, answers = [], [], []
+        count = {"n": 0}
 
         def menu(title, items, adjust=None, hints=None, triangle=False, cross=False):
-            asked.append((title, items, console.describe(title, items), hints, cross))
+            asked.append((title, items, console.describe(title, items), cross))
             return answers.pop(0)
 
         console = Console(lib, FakeEmulators(), watch_process=lambda s: None, menu=menu, stats=stats,
-                          gallery=lambda title: opened.append(title),
-                          shot_count=lambda title: {"MGS2": 3, None: 3}.get(title, 0))
-        console.handle(DiscInserted("E:", "MGS2"))
-        clock.t += 600
-        console.handle(ExitRequested("тест"))
-        # главное меню → Статистика → ✕ на MGS2 (снимки) → ✕ на «Всего» (все снимки) → назад → закрыть
-        answers[:] = [1, 1, 0, None, None]
+                          gallery=lambda: opened.append(1), shot_count=lambda title: count["n"])
+        # снимков нет: ✕ и △ на «Снимках экрана» ничего не делают
+        answers[:] = [1, 0, 1000, None, None]
         console.handle(OpenHome("RESET"))
-        self.assertEqual(opened, ["MGS2", None])
-        title, _items, desc, hints, cross = asked[1]
-        self.assertTrue(cross)
-        self.assertIn(("снимки", "cross"), hints)
-        self.assertTrue(desc[1].endswith("· 3 снимка"))
+        self.assertEqual(opened, [])
+        self.assertEqual(asked[1][1][0], "Снимки экрана")
+        self.assertIn("SELECT + R1", asked[1][2][0])
+        # три снимка: строка с числом, ✕ открывает сетку
+        count["n"] = 3
+        asked.clear()
+        answers[:] = [1, 0, None, None]
+        console.handle(OpenHome("RESET"))
+        self.assertEqual(opened, [1])
+        self.assertEqual(asked[1][1][0], "Снимки экрана  · 3")
+        self.assertTrue(asked[1][2][0].startswith("3 снимка"))
+        self.assertTrue(asked[1][3])
 
     def test_shots_note_plural(self):
         from shadowmoses.console import shots_note

@@ -28,10 +28,16 @@ MONITOR_DEFAULTTOPRIMARY = 1
 DIB_RGB_COLORS = 0
 PIXEL_RGB32 = 0x00022009  # PixelFormat32bppRGB: старший байт не альфа — картинка непрозрачная
 PNG_CLSID = "{557CF406-1A04-11D3-9A73-0000F81EF32E}"
+JPEG_CLSID = "{557CF401-1A04-11D3-9A73-0000F81EF32E}"
+THUMB_FOLDER = ".превью"  # маленькие копии для сетки в меню (скрытая папка внутри «Снимков»)
+THUMB_WIDTH = 480
+FILE_ATTRIBUTE_HIDDEN = 0x2
 DPI_PER_MONITOR_V2 = ctypes.c_void_p(-4)
 EXT = ".png"
 SHOTS_FOLDER = "Снимки"  # в корне SSD, рядом с Music
 GALLERY_HINTS = [("назад", "circle"), ("удалить", "triangle"), ("листать", "lr")]
+GRID_HINTS = [("назад", "circle"), ("удалить", "triangle"), ("папка", "square"), ("открыть", "cross")]
+GRID_COLS, GRID_ROWS = 4, 3
 
 
 class MONITORINFO(ctypes.Structure):
@@ -194,6 +200,33 @@ def save_png(frame: Frame, path: Path) -> bool:
         gdip.gdiplus.GdipDisposeImage(bmp)
 
 
+def make_thumb(src: Path, dst: Path, width: int = THUMB_WIDTH) -> bool:
+    """Уменьшенная копия снимка (JPEG) — для сетки превью."""
+    if not gdip.startup():
+        return False
+    image = gdip.Image.load(src)
+    if image is None:
+        return False
+    try:
+        iw, ih = image.size()
+        if not iw or not ih:
+            return False
+        w = min(width, iw)
+        h = max(1, round(ih * w / iw))
+        thumb = gdip.Image.blank(w, h)
+        try:
+            with gdip.Graphics.on_image(thumb) as g:
+                g.image(image, 0, 0, w, h)
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            status = gdip.gdiplus.GdipSaveImageToFile(thumb.handle, ctypes.c_wchar_p(str(dst)),
+                                                      ctypes.byref(_guid(JPEG_CLSID)), None)
+            return status == 0
+        finally:
+            thumb.close()
+    finally:
+        image.close()
+
+
 # --- где лежат снимки -------------------------------------------------------------------------------
 
 def folder_name(title: str) -> str:
@@ -235,13 +268,19 @@ class Shots:
         if not save(frame, path):
             return None
         log.info("Снимок: %s (%d × %d)", path, frame.width, frame.height)
+        if save is save_png:  # превью — сразу, чтобы сетка в меню открывалась быстро
+            try:
+                self.thumb(Shot(path, path.parent.name, path.stat().st_mtime))
+            except OSError:
+                pass
         return path
 
     def list(self, title: str | None = None) -> list[Shot]:
         """Снимки одной игры (или всех, если title=None) — новые первыми."""
         if not self.root.is_dir():
             return []
-        folders = [self.root / folder_name(title)] if title else [p for p in self.root.iterdir() if p.is_dir()]
+        folders = ([self.root / folder_name(title)] if title else
+                   [p for p in self.root.iterdir() if p.is_dir() and not p.name.startswith(".")])
         shots = []
         for folder in folders:
             if not folder.is_dir():
@@ -257,15 +296,42 @@ class Shots:
     def count(self, title: str | None = None) -> int:
         return len(self.list(title))
 
-    @staticmethod
-    def delete(shot: Shot) -> bool:
+    def thumb_path(self, shot: Shot) -> Path:
+        return self.root / THUMB_FOLDER / shot.path.parent.name / (shot.path.stem + ".jpg")
+
+    def thumb(self, shot: Shot, make=make_thumb) -> Path | None:
+        """Превью снимка: готовое или сделанное сейчас (для старых снимков). None — не получилось."""
+        path = self.thumb_path(shot)
+        try:
+            if path.is_file() and path.stat().st_mtime >= shot.taken:
+                return path
+        except OSError:
+            pass
+        folder = self.root / THUMB_FOLDER
+        fresh = not folder.exists()
+        if not make(shot.path, path):
+            return None
+        if fresh:
+            try:
+                ctypes.windll.kernel32.SetFileAttributesW(str(folder), FILE_ATTRIBUTE_HIDDEN)
+            except (AttributeError, OSError):
+                pass
+        return path
+
+    def delete(self, shot: Shot) -> bool:
         try:
             shot.path.unlink()
         except OSError as e:
             log.warning("Не удалить снимок %s: %s", shot.path, e)
             return False
+        thumb = self.thumb_path(shot)
         try:
-            shot.path.parent.rmdir()  # папка опустела — убираем (rmdir не тронет непустую)
+            thumb.unlink()
         except OSError:
             pass
+        for folder in (shot.path.parent, thumb.parent):
+            try:
+                folder.rmdir()  # папка опустела — убираем (rmdir не тронет непустую)
+            except OSError:
+                pass
         return True

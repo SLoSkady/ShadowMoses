@@ -41,7 +41,7 @@ class ShotsTests(unittest.TestCase):
             self.assertEqual(shots.count(None), 3)
             self.assertEqual(shots.count("Нет такой"), 0)
             for shot in shots.list("Tekken 5"):
-                self.assertTrue(Shots.delete(shot))
+                self.assertTrue(shots.delete(shot))
             self.assertFalse((Path(tmp) / "Tekken 5").exists())  # пустая папка убрана
             self.assertIsNone(shots.take("MGS2", grab=lambda: None, save=fake_save))
 
@@ -92,3 +92,57 @@ class ShotComboTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class GridTests(unittest.TestCase):
+    def run_grid(self, count, presses, start=0):
+        from shadowmoses import picker
+        from tests.test_reader_music import keys
+        shown = []
+        keyboard, sleep = keys(presses)
+        result = picker.grid(None, None, count, 4, shown.append, start=start, keyboard=keyboard, sleep=sleep)
+        return result, shown
+
+    def test_arrows_move_over_grid(self):
+        from shadowmoses import picker
+        # 10 снимков, 4 в ряд: → → ↓ (на 6) ↓ (последняя неполная строка: 6+4=10 нет → на 9) ← ↑ ✕
+        result, shown = self.run_grid(10, [{picker.VK_RIGHT}, {picker.VK_RIGHT}, {picker.VK_DOWN}, {picker.VK_DOWN},
+                                           {picker.VK_LEFT}, {picker.VK_UP}, {picker.VK_RETURN}])
+        self.assertEqual(shown, [0, 1, 2, 6, 9, 8, 4])
+        self.assertEqual(result, ("ok", 4))
+
+    def test_edges_and_two_items(self):
+        from shadowmoses import picker
+        result, shown = self.run_grid(2, [{picker.VK_UP}, {picker.VK_LEFT}, {picker.VK_RIGHT}, {picker.VK_RIGHT},
+                                          {picker.VK_DOWN}, {picker.VK_BACK}])
+        self.assertEqual(shown, [0, 1])            # вверх/влево у края и вправо за последний — на месте
+        self.assertEqual(result, ("triangle", 1))
+
+    def test_square_and_back(self):
+        from shadowmoses import picker
+        self.assertEqual(self.run_grid(5, [{picker.VK_SPACE}], start=3)[0], ("square", 3))
+        self.assertIsNone(self.run_grid(5, [{picker.VK_ESCAPE}])[0])
+        self.assertIsNone(self.run_grid(0, [])[0])
+
+
+class ThumbTests(unittest.TestCase):
+    @unittest.skipUnless(gdip.startup(), "нет GDI+")
+    def test_thumb_is_made_once_and_hidden_folder_is_not_a_game(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            shots = Shots(Path(tmp))
+            path = shots.take("MGS2", grab=lambda: frame(1920, 1080))
+            self.assertIsNotNone(path)
+            shot = shots.list()[0]
+            thumb = shots.thumb_path(shot)
+            self.assertTrue(thumb.is_file())       # превью сделано сразу при снимке
+            image = gdip.Image.load(thumb)
+            try:
+                self.assertEqual(image.size(), (480, 270))
+            finally:
+                image.close()
+            self.assertEqual([s.game for s in shots.list()], ["MGS2"])  # «.превью» — не игра
+            made = []
+            self.assertEqual(shots.thumb(shot, make=lambda a, b: made.append(1) or True), thumb)
+            self.assertEqual(made, [])               # готовое превью не переделывается
+            shots.delete(shot)
+            self.assertFalse(thumb.exists())

@@ -19,9 +19,9 @@ put a disc in the tray, and the matching game starts from an SSD in an emulator,
 - Take the disc out: the game keeps running (it runs from the SSD).
 - **Console menu over a game:** hold **SELECT + START** for 1.5 seconds (or press RESET): the game pauses and the menu opens; quit it with "Exit game" there, or "Close game" in the tray menu.
 - **Screenshots:** hold **SELECT + R1** for 2 seconds in a game: the screen is saved as PNG to
-  `Снимки\<game>` on the SSD, the gamepad buzzes briefly. Browse them in "Statistics" (✕ on a game:
-  ←/→ to flip, △ to delete). Fullscreen DirectX games that bypass the desktop are captured through
-  `PrintWindow`.
+  `Снимки\<game>` on the SSD, the gamepad buzzes briefly. "Statistics → Screenshots" shows a grid of
+  previews: ✕ opens one full screen (←/→ to flip), □ opens its folder in Explorer, △ deletes it (with a
+  confirmation). Fullscreen DirectX games that bypass the desktop are captured through `PrintWindow`.
 - **Psycho Mantis trick (PS1 games):** hold **SELECT + L1 + R1** for 2 seconds and the gamepad "moves"
   to controller port 2: port 1 becomes empty, as if you had replugged the controller on a real console.
   The emulator restarts and the game continues from the very same moment a few seconds later. Do it

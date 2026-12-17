@@ -14,6 +14,15 @@ class SplashLayoutTests(unittest.TestCase):
                 for _i, (left, top, right, bottom) in rows:
                     self.assertTrue(0 <= left < right <= width and 0 <= top < bottom <= height * 0.87)
 
+    def test_home_list_stays_above_item_hint(self):
+        from shadowmoses.splash import home_desc_y, scale
+        for width, height in ((1920, 1080), (3440, 1440), (1280, 720), (1280, 1024)):
+            s = scale(width, height)
+            for count in (3, 4, 5, 8):
+                rows = menu_rows(width, height, count, 0, home=True)
+                self.assertLess(rows[-1][1][3], home_desc_y(width, height), (width, count))
+                self.assertGreater(rows[0][1][1], 150 * s)  # и не залезает на логотип
+
     def test_long_list_scrolls_to_keep_selection_visible(self):
         for selected in range(12):
             shown = [i for i, _r in menu_rows(1920, 1080, 12, selected)]
