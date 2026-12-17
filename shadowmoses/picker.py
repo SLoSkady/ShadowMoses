@@ -194,6 +194,24 @@ def _play(splash, sound: str) -> None:
         play(sound)
 
 
+PRESS_ICON = {"ok": "cross", "back": "circle", "triangle": "triangle", "square": "square", "left": "lr",
+              "right": "lr", "r2": "r2", "l1": "l1r1", "r1": "l1r1"}
+PRESS_HOLD = 0.12  # после ✕ меню чуть ждёт, чтобы успела пробежать заливка по рамке
+
+
+def _press(splash, action: str | None) -> None:
+    """Визуальный отклик на нажатие (если окно умеет): значок кнопки внизу вспыхивает."""
+    kind = PRESS_ICON.get(action or "")
+    press = getattr(splash, "press", None)
+    if kind and press is not None:
+        press(kind)
+
+
+def _press_hold(splash) -> None:
+    if getattr(splash, "press", None) is not None:
+        time.sleep(PRESS_HOLD)
+
+
 MENU_HINTS = [("назад", "circle"), ("выбрать", "cross")]
 ADJUST_HINTS = [("назад", "circle"), ("изменить", "lr")]
 MUSIC_HINT = ("музыка", "r2")
@@ -257,6 +275,7 @@ def choose(splash, xinput, title: str, items: list[str], timeout: float = 120.0,
                     if added:
                         _play(splash, "move")
             action = menu.feed(read_controls(xinput, keyboard))
+            _press(splash, action)
             if saver:
                 moved = cursor_pos()
                 if action is not None or moved != cursor:
@@ -291,10 +310,12 @@ def choose(splash, xinput, title: str, items: list[str], timeout: float = 120.0,
             if triangle and action == "triangle":
                 log.info("△ на пункте: %s", items[menu.selected])
                 _play(splash, "ok")
+                _press_hold(splash)
                 return TRIANGLE + menu.selected
             if action == "ok" and (not triangle or cross):
                 log.info("Выбрано: %s", items[menu.selected])
                 _play(splash, "ok")
+                _press_hold(splash)
                 return menu.selected
             if action == "back":
                 log.info("Меню закрыто без выбора")
@@ -341,6 +362,7 @@ def read(splash, xinput, pages: list[dict], keyboard: Callable[[int], bool] = _k
             if _cancel.is_set():
                 return CANCELLED
             action = menu.feed(read_controls(xinput, keyboard))
+            _press(splash, action)
             if action is not None:
                 deadline = clock() + timeout
             if action in ("right", "ok") and index < len(pages) - 1:
@@ -398,6 +420,7 @@ def grid(splash, xinput, count: int, cols: int, show: Callable[[int], None], sta
                 return CANCELLED
             menu.selected = middle
             action = menu.feed(read_controls(xinput, keyboard))
+            _press(splash, action)
             if action is not None:
                 deadline = clock() + timeout
             moved = index
@@ -536,6 +559,7 @@ def _player_menu(splash, xinput, music, title, labels, selected, hints, keyboard
         if _cancel.is_set():
             return CANCELLED
         action = menu.feed(read_controls(xinput, keyboard))
+        _press(splash, action)
         if action == "back":
             _play(splash, "back")
             return None

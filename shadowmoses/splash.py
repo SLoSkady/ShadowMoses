@@ -102,6 +102,9 @@ NO_SHOTS_HELP = "Зажмите SELECT + R1 в игре на 2 секунды �
 MENU_HINTS = [("назад", "circle"), ("выбрать", "cross")]
 PAGE_HINTS = [("назад", "circle"), ("листать", "lr")]
 PILLS = {"r2": ("R2", 34), "l1r1": ("L1  R1", 60)}
+PRESS_SWEEP, PRESS_FADE = 0.16, 0.30  # ✕ на пункте: заливка пробегает по рамке, потом гаснет (как на PS5)
+PRESS_RING = 0.38                     # значок нажатой кнопки внизу вспыхивает, от него расходится кольцо
+PRESS_FILL = argb(110, 170, 210, 255)
 SEEK_LABEL = 1.2   # сколько секунд видно «+10 с» после перемотки
 SEEK_FLASH = 0.45  # бегунок вспыхивает
 TOAST_TIME = 6.0
@@ -573,6 +576,7 @@ class Painter:
         self.music = lambda: None  # → music.Music.now_playing(): что играет (для карточек)
         self.status = lambda: None  # → {"time": "21:40", "pads": [(игрок, заряд 0…3 или None)]}
         self.saver_k = 0.0  # заставка простоя: 0 — нет, 1 — полностью (меню погасло)
+        self.pressed: tuple[str, float] | None = None  # (значок кнопки, когда нажата) — для вспышки отклика
         self._covers: dict[tuple, object] = {}
 
     def _fit(self, g, text: str, names, size: float, max_width: float):
@@ -1008,6 +1012,61 @@ class Painter:
                 g.line(HINT_COLOR, cx - icon, y + icon, cx + icon, y - icon, pen)
             x = cx - icon - 36 * s
 
+    def _hint_spots(self, g, width, height, s, hints) -> dict[str, tuple[float, float]]:
+        """Где стоят значки подсказок кнопок (как их расставляет _buttons): значок → (центр x, центр y)."""
+        font = g.font(LIGHT, 26 * s)
+        y = height - 65 * s
+        x = width - 80 * s
+        icon = 9 * s
+        spots = {}
+        for word, kind in hints:
+            cx = x - g.measure(word, font) - 10 * s - icon
+            if kind == "lr":
+                spots[kind] = (cx - icon, y)
+                cx -= icon * 1.2
+            elif kind in PILLS:
+                bw = PILLS[kind][1] * s
+                spots[kind] = (cx - (bw / 2 - icon), y)
+                cx -= bw - 2 * icon
+            else:
+                spots[kind] = (cx, y)
+            x = cx - icon - 36 * s
+        return spots
+
+    def _press_feedback(self, g, width, height, s, screen, now, alpha, dx) -> None:
+        """Отклик на нажатие: значок кнопки внизу вспыхивает и от него расходится кольцо; на ✕ / △ / □
+        в меню по рамке выбранного пункта ещё пробегает заливка."""
+        if self.pressed is None:
+            return
+        kind, at = self.pressed
+        t = now - at
+        if t < 0 or t > max(PRESS_RING, PRESS_SWEEP + PRESS_FADE):
+            return
+        state = screen.state
+        page = state.get("page") or {}
+        hints = state.get("hints") or page.get("hints") or (MENU_HINTS if screen.is_menu else PAGE_HINTS)
+        spot = self._hint_spots(g, width, height, s, hints).get(kind)
+        if spot is not None and t < PRESS_RING:
+            p = t / PRESS_RING
+            cx, cy = spot[0] + dx, spot[1]
+            glow = (1 - p) ** 2
+            g.ellipse(_mul_alpha(argb(150, 190, 220, 255), glow * alpha), cx, cy, 15 * s)
+            g.ellipse(_mul_alpha(argb(200, 200, 230, 255), (1 - p) * alpha), cx, cy, (14 + 16 * ease_out(p)) * s,
+                      width=max(1.0, 2 * s))
+        if screen.is_menu and kind in ("cross", "triangle", "square"):
+            items, selected = state["items"], state.get("selected", 0)
+            row = dict(menu_rows(width, height, len(items), selected, home=self._is_home(state))).get(selected)
+            if row is None:
+                return
+            left, top, right, bottom = row
+            fill = ease_out(min(1.0, t / PRESS_SWEEP))
+            fade = 1 - ease(max(0.0, t - PRESS_SWEEP) / PRESS_FADE)
+            if fade <= 0.01:
+                return
+            w = max(20 * s, (right - left) * fill)
+            g.rounded(left + dx, screen.highlight_y if screen.highlight_y is not None else top, w, bottom - top,
+                      10 * s, fill=_mul_alpha(PRESS_FILL, fade * alpha))
+
     def _buttons_width(self, g, s, hints) -> float:
         """Ширина ряда подсказок кнопок (как его рисует _buttons)."""
         font = g.font(LIGHT, 26 * s)
@@ -1219,11 +1278,13 @@ class Painter:
             box = right - left - 40 * s
             # яркий текст выбранного пункта — поверх тусклого из слоя; проявляется по мере подъезда рамки
             near = max(0.0, 1 - abs(y - top) / max(1.0, bottom - top))
+            self._press_feedback(g, width, height, s, screen, now, alpha, dx)  # заливка — под текстом
             g.text(items[selected], self._fit(g, items[selected], LIGHT, 40 * s, box), a(_mul_alpha(TEXT, near)),
                    left + 30 * s + dx, top, box, bottom - top)
             self._description(g, width, height, s, screen, now, alpha, dx)
             return
         if screen.is_page:
+            self._press_feedback(g, width, height, s, screen, now, alpha, dx)
             return
         note = state.get("subtitle") or ""
         if not note or note.startswith("Загрузка"):
@@ -1460,6 +1521,10 @@ class Splash:
         if self.showing_menu:
             self._state = {**self._state, "items": [], "page": None}
             self.hide()
+
+    def press(self, kind: str) -> None:
+        """Нажали кнопку (значок: cross / circle / triangle / square / lr / r2) — вспышка отклика."""
+        self._painter.pressed = (kind, time.monotonic())
 
     def play(self, name: str) -> None:
         if self.muted:
