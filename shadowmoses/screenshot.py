@@ -190,7 +190,7 @@ def _query(obj, iid: str) -> ctypes.c_void_p:
     return out
 
 
-def capture_dxgi(monitor, timeout_ms: int = 500) -> Frame | None:
+def capture_dxgi(monitor, timeout_ms: int = 100, tries: int = 12) -> Frame | None:
     """Кадр монитора через DXGI Desktop Duplication. None — не вышло (нет D3D11, другой формат и т. п.)."""
     try:
         d3d11 = ctypes.WinDLL("d3d11")
@@ -240,16 +240,24 @@ def capture_dxgi(monitor, timeout_ms: int = 500) -> Frame | None:
         objs.append(dupl)
         info = DXGI_OUTDUPL_FRAME_INFO()
         resource = ctypes.c_void_p()
-        for _ in range(4):  # первый кадр бывает пустым (ещё ничего не нарисовано) — ждём следующий
+        # первый кадр после начала захвата обычно пустой (LastPresentTime = 0: картинки ещё нет) —
+        # отпускаем его и ждём кадр, который игра действительно нарисовала (до tries × timeout_ms)
+        got = False
+        for _ in range(tries):
             try:
                 _vcall(dupl, 8, HR, ctypes.c_uint(timeout_ms), ctypes.pointer(info), ctypes.pointer(resource))
             except OSError as e:
                 if (e.winerror or 0) & 0xFFFFFFFF == DXGI_ERROR_WAIT_TIMEOUT:
                     continue
                 raise
-            if info.LastPresentTime or resource:
+            if info.LastPresentTime and resource:
+                got = True
                 break
-        if not resource:
+            _vcall(dupl, 14, HR)  # ReleaseFrame: этот кадр без картинки
+            _release(resource)
+            resource = ctypes.c_void_p()
+        if not got:
+            log.info("Снимок через DXGI: игра не прислала ни одного кадра")
             return None
         try:
             texture = _query(resource, IID_ID3D11Texture2D)
@@ -327,6 +335,9 @@ def capture(hwnd=None) -> Frame | None:
         frame = capture_dxgi(monitor)
         if frame is not None and not is_blank(frame):
             return frame
+        if frame is not None:
+            log.info("Снимок через DXGI: кадр %d × %d одного цвета %s", frame.width, frame.height,
+                     tuple(frame.pixels[2::-1][:3]))
         r = info.rcMonitor
         screen = user32.GetDC(None)
         try:
