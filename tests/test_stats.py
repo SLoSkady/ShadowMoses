@@ -61,7 +61,7 @@ class StatsMenuTests(unittest.TestCase):
         asked = []
         answers = []
 
-        def menu(title, items, adjust=None, hints=None, triangle=False, cross=False):
+        def menu(title, items, adjust=None, hints=None, triangle=False, cross=False, item_hints=None):
             asked.append((title, items, console.describe(title, items)))
             return answers.pop(0)
 
@@ -90,9 +90,12 @@ class StatsMenuTests(unittest.TestCase):
         asked, opened, answers = [], [], []
         count = {"n": 0}
 
-        def menu(title, items, adjust=None, hints=None, triangle=False, cross=False):
+        def menu(title, items, adjust=None, hints=None, triangle=False, cross=False, item_hints=None):
             asked.append((title, items, console.describe(title, items), cross))
+            hinted.append(item_hints)
             return answers.pop(0)
+
+        hinted = []
 
         console = Console(lib, FakeEmulators(), watch_process=lambda s: None, menu=menu, stats=stats,
                           gallery=lambda: opened.append(1), shot_count=lambda title: count["n"])
@@ -105,12 +108,16 @@ class StatsMenuTests(unittest.TestCase):
         # три снимка: строка с числом, ✕ открывает сетку
         count["n"] = 3
         asked.clear()
+        hinted.clear()
         answers[:] = [1, 0, None, None]
         console.handle(OpenHome("RESET"))
         self.assertEqual(opened, [1, 1])
         self.assertEqual(asked[1][1][0], "Снимки экрана  · 3")
         self.assertTrue(asked[1][2][0].startswith("3 снимка"))
         self.assertTrue(asked[1][3])
+        # подсказки кнопок — свои у каждой строки: у снимков «удалить все», у «Пока ничего не сыграно» — только назад
+        self.assertIn(("удалить все", "triangle"), hinted[1][0])
+        self.assertEqual(hinted[1][1], [("назад", "circle")])
 
     def test_total_row_opens_totals(self):
         from tests.test_console import FakeEmulators
@@ -119,15 +126,25 @@ class StatsMenuTests(unittest.TestCase):
         ]}, Path("C:/ssd"))
         clock = Clock()
         stats = StatsStore(None, clock=clock)
-        opened, answers = [], []
+        opened, answers, hinted = [], [], []
+
+        def menu(title, items, **kw):
+            hinted.append(kw.get("item_hints"))
+            return answers.pop(0)
+
         console = Console(lib, FakeEmulators(), watch_process=lambda s: None, stats=stats,
-                          menu=lambda title, items, **kw: answers.pop(0), totals=lambda: opened.append("totals"))
+                          menu=menu, totals=lambda: opened.append("totals"))
         console.handle(DiscInserted("E:", "MGS2"))
         clock.t += 600
         console.handle(ExitRequested("тест"))
         answers[:] = [1, 1, None, None]  # главное → Статистика → ✕ на «Всего» → назад → закрыть
         console.handle(OpenHome("RESET"))
         self.assertEqual(opened, ["totals"])
+        per_item = hinted[1]                                   # снимки, «Всего», MGS2
+        self.assertIn(("подробнее", "cross"), per_item[1])
+        self.assertIn(("обнулить всё", "triangle"), per_item[1])
+        self.assertIn(("обнулить", "triangle"), per_item[2])
+        self.assertFalse(any(icon == "cross" for _w, icon in per_item[2]))  # ✕ на игре ничего не делает
 
     def test_triangle_on_screenshots_deletes_all_after_confirmation(self):
         from tests.test_console import FakeEmulators

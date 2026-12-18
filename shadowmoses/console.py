@@ -86,6 +86,12 @@ CANCELLED_MENU = -1  # как picker.CANCELLED: меню закрыли снар
 STATS_EMPTY = "Пока ничего не сыграно"
 STATS_HINTS = [("назад", "circle"), ("обнулить", "triangle")]
 STATS_SHOT_HINTS = [("назад", "circle"), ("обнулить", "triangle"), ("выбрать", "cross")]
+# подсказки кнопок у строк статистики — свои у каждой (меняются вместе с выбором)
+HINTS_SHOTS = [("назад", "circle"), ("удалить все", "triangle"), ("открыть", "cross")]
+HINTS_SHOTS_EMPTY = [("назад", "circle"), ("открыть", "cross")]
+HINTS_TOTAL = [("назад", "circle"), ("обнулить всё", "triangle"), ("подробнее", "cross")]
+HINTS_GAME = [("назад", "circle"), ("обнулить", "triangle")]
+HINTS_BACK = [("назад", "circle")]
 SHOTS_TITLE = "Снимки экрана"
 CONFIRM_DELETE_SHOTS = "Да, удалить все снимки"
 SHOTS_HELP = "Зажмите SELECT + R1 в игре на 2 секунды — снимок появится здесь"
@@ -543,11 +549,16 @@ class Console:
                 entries.append((game_id, f"{title}  · {duration(entry.get('seconds', 0))}",
                                 f"Запусков: {launches} · последний раз: {last}"))
             texts = [e[1] for e in entries]
-            if not rows:
+            per_item = [HINTS_SHOTS if shots else HINTS_SHOTS_EMPTY]
+            if rows:
+                per_item += [HINTS_TOTAL] + [HINTS_GAME] * len(rows)
+            else:
                 texts.append(STATS_EMPTY)
+                per_item.append(HINTS_BACK)
             self._extra_desc = {e[1]: e[2] for e in entries}
             try:
-                choice = self._menu(STATS_TITLE, texts, hints=STATS_SHOT_HINTS, triangle=True, cross=True)
+                choice = self._menu(STATS_TITLE, texts, hints=STATS_SHOT_HINTS, triangle=True, cross=True,
+                                    item_hints=per_item)
             finally:
                 self._extra_desc = {}
             if choice is None:

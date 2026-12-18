@@ -1446,6 +1446,10 @@ class Splash:
                              "dir": direction})
             user32.PostMessageW(self.hwnd, WM_SPLASH_SHOW, 1, 0)
 
+    def update_hints(self, hints: list) -> None:
+        """Сменить подсказки кнопок открытого меню на месте (у пунктов статистики они разные)."""
+        self._update(hints=list(hints))
+
     def update_page(self, page: dict, pos: str) -> None:
         """Сменить страницу на месте, без перехода (сетка снимков: рамка выбора переехала)."""
         if not self.hwnd:

@@ -224,7 +224,7 @@ def choose(splash, xinput, title: str, items: list[str], timeout: float = 120.0,
            music: Callable[[], int | None] | None = None, busy: Callable[[], bool] = lambda: False,
            descriptions: list[str] | None = None, hints: list | None = None,
            cursor_pos: Callable[[], tuple[int, int]] = _cursor, triangle: bool = False,
-           cross: bool = False) -> int | None:
+           cross: bool = False, item_hints: list | None = None) -> int | None:
     """Показать меню и дождаться выбора.
 
     Номер пункта; None — «назад» или никто ничего не выбрал; CANCELLED — меню закрыли снаружи.
@@ -234,6 +234,7 @@ def choose(splash, xinput, title: str, items: list[str], timeout: float = 120.0,
     меню остаётся открытым до «назад».
     triangle — △ вместо ✕: ✕ ничего не делает, а △ возвращает TRIANGLE + номер пункта (обнулить в статистике).
     cross — вместе с triangle: ✕ всё же выбирает пункт (в статистике ✕ открывает снимки игры).
+    item_hints — свои подсказки кнопок для каждого пункта (меняются вместе с выбором; вместо hints).
     music — что открыть по R2 (плеер); после него меню возвращается. timeout отсчитывается от последнего
     нажатия, и пока busy() (например, играет музыка) меню само не закрывается.
     """
@@ -244,7 +245,15 @@ def choose(splash, xinput, title: str, items: list[str], timeout: float = 120.0,
     _cancel.clear()
     _refresh.clear()
     _active.set()
-    hints = list(hints or (ADJUST_HINTS if adjust else MENU_HINTS)) + ([MUSIC_HINT] if music else [])
+    extra = [MUSIC_HINT] if music else []
+    hints = list(hints or (ADJUST_HINTS if adjust else MENU_HINTS)) + extra
+
+    def hints_for(index: int) -> list:
+        if item_hints and 0 <= index < len(item_hints):
+            return list(item_hints[index]) + extra
+        return hints
+
+    hints = hints_for(menu.selected)
     hint = ADJUST_HINT if adjust else HINT
     splash.show_menu(title, items, menu.selected, hint, hints, "", False, descriptions)
     if sound:
@@ -323,6 +332,9 @@ def choose(splash, xinput, title: str, items: list[str], timeout: float = 120.0,
                 return None
             if action == "move":
                 _play(splash, "move")
+                if item_hints and hasattr(splash, "update_hints"):
+                    hints = hints_for(menu.selected)
+                    splash.update_hints(hints)
                 splash.select(menu.selected)
             sleep(0.04)
         log.info("Меню закрыто: никто ничего не выбрал")

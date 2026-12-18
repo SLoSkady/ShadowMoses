@@ -126,7 +126,7 @@ def main(argv: list[str] | None = None) -> int:
     music = Music(layout.music, None if args.dry_run else layout.system / "music.json",
                   volume=lambda: prefs.settings.volume / 100)
 
-    def open_menu(title, items, adjust=None, hints=None, triangle=False, cross=False):
+    def open_menu(title, items, adjust=None, hints=None, triangle=False, cross=False, item_hints=None):
         if not splash.hwnd:
             return None
         first = not splash.showing_menu  # звук открытия и музыка — только у первого экрана меню
@@ -136,7 +136,7 @@ def main(argv: list[str] | None = None) -> int:
                              sound="open" if first else None,
                              music=lambda: picker.player(splash, xinput, music), busy=lambda: music.playing,
                              descriptions=console.describe(title, items), hints=hints, triangle=triangle,
-                             cross=cross)
+                             cross=cross, item_hints=item_hints)
 
     def game_volume(session, follow: float = 30.0) -> None:
         """Громкость из настроек — звуку идущей игры, в микшере Windows: меняется сразу, даже посреди игры.
