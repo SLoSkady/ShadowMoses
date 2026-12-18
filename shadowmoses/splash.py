@@ -97,7 +97,8 @@ LIGHT = ("Bahnschrift Light SemiCondensed", "Bahnschrift", "Segoe UI Light", "Se
 SEMILIGHT = ("Bahnschrift SemiLight SemiCondensed", "Bahnschrift", "Segoe UI Semilight", "Segoe UI")
 
 INSERT_DISC = "Вставьте диск, чтобы начать игру"
-SOUND_FALLBACK = {"shot": "ok"}  # нет своего звука в теме (shot.wav) — играет этот"
+SOUND_FALLBACK = {"shot": "ok"}
+UI_SOUND_GAIN = 0.5  # звуки меню и снимка — вдвое тише громкости игр (на полной они резали слух)  # нет своего звука в теме (shot.wav) — играет этот"
 PLAY_PREFIX = "Играть: "  # пункт главного меню, когда диск уже в приводе — тогда «Вставьте диск» не пишем
 NO_SHOTS = "Снимков пока нет"
 NO_SHOTS_HELP = "Зажмите SELECT + R1 в игре на 2 секунды — снимок появится здесь"
@@ -1537,7 +1538,7 @@ class Splash:
     def play(self, name: str) -> None:
         if self.muted:
             return
-        sound = self._sound(name, self.volume)
+        sound = self._sound(name, self.volume * UI_SOUND_GAIN)
         if sound is not None:
             winmm.PlaySoundW(ctypes.addressof(sound), None, SND_ASYNC | SND_NODEFAULT | SND_MEMORY)
 

@@ -87,6 +87,7 @@ STATS_EMPTY = "Пока ничего не сыграно"
 STATS_HINTS = [("назад", "circle"), ("обнулить", "triangle")]
 STATS_SHOT_HINTS = [("назад", "circle"), ("обнулить", "triangle"), ("выбрать", "cross")]
 SHOTS_TITLE = "Снимки экрана"
+CONFIRM_DELETE_SHOTS = "Да, удалить все снимки"
 SHOTS_HELP = "Зажмите SELECT + R1 в игре на 2 секунды — снимок появится здесь"
 TRIANGLE = 1000  # как picker.TRIANGLE: в статистике нажали △ на пункте
 GAME_RESUME, GAME_EXIT = "resume", "exit"
@@ -240,6 +241,7 @@ class Console:
         gallery: Callable[[], int | None] = lambda: None,
         totals: Callable[[], int | None] = lambda: None,
         shot_count: Callable[[str | None], int] = lambda title: 0,
+        delete_shots: Callable[[], None] = lambda: None,
     ):
         self._library = library
         self._emulators = emulators
@@ -265,6 +267,7 @@ class Console:
         self._about = about  # страница «Об этой консоли»: None — назад, CANCELLED — меню закрыли
         self._gallery = gallery  # «Снимки экрана» (сетка превью): None — назад, CANCELLED — меню закрыли
         self._shot_count = shot_count  # сколько снимков у игры (None — всего)
+        self._delete_shots = delete_shots  # △ на «Снимках экрана»: удалить все (после подтверждения)
         self._totals = totals  # «Всего»: итоги в цифрах — None — назад, CANCELLED — меню закрыли
         self._stat_session: int | None = None  # id сессии, время которой сейчас считается
         self._adopting = False  # игру подхватили после перезапуска программы — это не новый запуск
@@ -412,6 +415,7 @@ class Console:
                            else "Игра закроется. Несохранённый прогресс пропадёт"),
             CONFIRM_CLOSE: "Меню снова откроется по кнопке RESET",
             CONFIRM_RESET: "Время и число запусков начнут считаться заново",
+            CONFIRM_DELETE_SHOTS: "Все снимки экрана пропадут насовсем",
             STATS_TITLE: "Сколько времени сыграно в каждую игру",
             ABOUT_TITLE: "Модель, версия программы и что есть на консоли",
         }
@@ -527,7 +531,7 @@ class Console:
             # (id игры или None для «Всего», подпись, подсказка); первая строка — снимки экрана
             entries: list[tuple[str | None, str, str]] = [
                 (SHOTS_TITLE, f"{SHOTS_TITLE}  · {shots}" if shots else SHOTS_TITLE,
-                 f"{shots_note(shots)[3:].capitalize()} · ✕ — открыть" if shots else SHOTS_HELP)]
+                 f"{shots_note(shots)[3:].capitalize()} · ✕ — открыть, △ — удалить все" if shots else SHOTS_HELP)]
             if rows:
                 entries.append((None, f"Всего  · {duration(sum(v.get('seconds', 0) for _k, v in rows))}",
                                 "Итоги в цифрах: время, запуски, любимая игра"))
@@ -556,8 +560,18 @@ class Console:
                 if choice == 1 and rows and self._totals() == CANCELLED_MENU:
                     return True
                 continue  # ✕ на игре ничего не делает — обнуляет только △ (с подтверждением)
-            if choice - TRIANGLE == 0 or choice - TRIANGLE >= len(entries):
-                continue  # △ на «Снимках экрана» (или на «Пока ничего не сыграно») — нечего обнулять
+            if choice - TRIANGLE == 0:  # △ на «Снимках экрана» — удалить все снимки
+                if not shots:
+                    continue
+                answer = self._confirm("Удалить все снимки?", CONFIRM_DELETE_SHOTS)
+                if answer == "cancel":
+                    return True
+                if answer == "yes":
+                    self._delete_shots()
+                    log.info("Все снимки экрана удалены")
+                continue
+            if choice - TRIANGLE >= len(entries):
+                continue  # △ на «Пока ничего не сыграно» — нечего обнулять
             game_id, text = entries[choice - TRIANGLE][:2]
             name = text.split("  · ")[0]
             question = "Обнулить всю статистику?" if game_id is None else f"Обнулить «{name}»?"

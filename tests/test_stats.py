@@ -129,6 +129,31 @@ class StatsMenuTests(unittest.TestCase):
         console.handle(OpenHome("RESET"))
         self.assertEqual(opened, ["totals"])
 
+    def test_triangle_on_screenshots_deletes_all_after_confirmation(self):
+        from tests.test_console import FakeEmulators
+        lib = Library.from_dict({"games": [
+            {"id": "mgs2", "title": "MGS2", "platform": "ps2", "discs": [{"label": "MGS2", "image": "a.iso"}]},
+        ]}, Path("C:/ssd"))
+        asked, deleted, answers = [], [], []
+        count = {"n": 3}
+
+        def menu(title, items, **kw):
+            asked.append(title)
+            return answers.pop(0)
+
+        def delete():
+            deleted.append(1)
+            count["n"] = 0
+
+        console = Console(lib, FakeEmulators(), watch_process=lambda s: None, menu=menu,
+                          stats=StatsStore(None, clock=Clock()), shot_count=lambda title: count["n"],
+                          delete_shots=delete)
+        # главное → Статистика → △ на «Снимках» → «Нет» → △ → «Да» → назад → закрыть
+        answers[:] = [1, 1000, 0, 1000, 1, None, None]
+        console.handle(OpenHome("RESET"))
+        self.assertEqual(asked.count("Удалить все снимки?"), 2)
+        self.assertEqual(deleted, [1])                  # удалены только после «Да»
+
     def test_shots_note_plural(self):
         from shadowmoses.console import shots_note
         self.assertEqual(shots_note(0), "")

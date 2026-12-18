@@ -52,6 +52,8 @@ class ShotsTests(unittest.TestCase):
                 self.assertTrue(shots.delete(shot))
             self.assertFalse((Path(tmp) / "Tekken 5").exists())  # пустая папка убрана
             self.assertIsNone(shots.take("MGS2", grab=lambda: None, save=fake_save))
+            self.assertEqual(shots.delete_all(), 2)
+            self.assertEqual(shots.count(), 0)
 
     @unittest.skipUnless(gdip.startup(), "нет GDI+")
     def test_save_png_writes_a_real_png(self):

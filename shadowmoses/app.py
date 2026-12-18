@@ -366,6 +366,7 @@ def main(argv: list[str] | None = None) -> int:
         gallery=show_gallery,
         totals=show_totals,
         shot_count=shots.count,
+        delete_shots=shots.delete_all,
         settings=prefs,
         on_settings_changed=settings_changed,
         on_game_started=game_volume,

@@ -485,6 +485,11 @@ class Shots:
     def count(self, title: str | None = None) -> int:
         return len(self.list(title))
 
+    def delete_all(self) -> int:
+        """Удалить все снимки (и превью). → сколько удалено."""
+        shots = self.list()
+        return sum(1 for shot in shots if self.delete(shot))
+
     def thumb_path(self, shot: Shot) -> Path:
         return self.root / THUMB_FOLDER / shot.path.parent.name / (shot.path.stem + ".jpg")
 
