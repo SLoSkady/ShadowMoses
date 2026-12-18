@@ -35,6 +35,9 @@ class Game:
     discs: tuple[Disc, ...]
     command: str | None = None  # только для ПК-игр: ярлык, exe или ссылка steam://
     document: Path | None = None  # только для doc: JSON-файл книжки
+    # "close": "kill" — закрывать сразу, без вежливой просьбы: игра в ответ на неё спрашивает «Вы уверены?»
+    # окном Windows со звуком, которое с геймпада не нажать (Dead Space)
+    force_close: bool = False
 
     @property
     def multi_disc(self) -> bool:
@@ -153,8 +156,11 @@ class Library:
                         image_path = root / image_path
                 discs.append(Disc(label=label, number=number, image=image_path,
                                   title=str(raw_disc.get("title") or "")))
+            close = str(raw.get("close") or "").lower()
+            if close not in ("", "kill"):
+                raise LibraryError(f'{where}: "close" бывает только "kill" (закрывать сразу), а не "{close}"')
             games.append(Game(id=game_id, title=title, platform=platform, discs=tuple(discs), command=command,
-                              document=document))
+                              document=document, force_close=close == "kill"))
         by_id = {g.id: g for g in games}
         collections: list[Collection] = []
         raw_collections = data.get("collections", [])

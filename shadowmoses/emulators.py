@@ -291,12 +291,21 @@ class Emulator:
         log.warning("%s не закрылся за %s с — завершаю принудительно", self.name, timeout)
         return False
 
-    def stop(self, process, timeout: float = 10.0) -> None:
-        """Закрыть игру: сначала вежливо (как крестиком), если не вышло — принудительно."""
+    def stop(self, process, timeout: float = 10.0, force: bool = False) -> None:
+        """Закрыть игру: сначала вежливо (как крестиком), если не вышло — принудительно.
+        force — сразу принудительно (игра на вежливую просьбу отвечает окном «Вы уверены?»)."""
         if process.poll() is not None:
             return
         if isinstance(process, DryRunProcess):
             process.terminate()
+            return
+        if force:
+            log.info("%s: закрываю сразу, без вопроса «Вы уверены?»", self.name)
+            process.kill()
+            try:
+                process.wait(5)
+            except subprocess.TimeoutExpired:
+                log.error("Не удалось завершить %s (pid %s)", self.name, process.pid)
             return
         hwnds = winapi.windows_of_process(process.pid, visible_only=True)
         if not hwnds:
@@ -512,9 +521,9 @@ class PcLauncher(Emulator):
             self._freezer.thaw()
         self._minimized = None
 
-    def stop(self, process, timeout: float = 10.0) -> None:
+    def stop(self, process, timeout: float = 10.0, force: bool = False) -> None:
         self.thaw()  # замороженная игра не закроется сама
-        super().stop(process, timeout)
+        super().stop(process, timeout, force)
 
     def launch(self, game: Game, disc: Disc, ports: Ports = NORMAL_PORTS, state: Path | None = None,
                note: str = ""):

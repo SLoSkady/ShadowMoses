@@ -845,7 +845,10 @@ class Console:
         log.info("Закрываю %s", session.game.title)
         started = time.time()
         try:
-            session.emulator.stop(session.process)
+            if session.game.force_close:
+                session.emulator.stop(session.process, force=True)
+            else:
+                session.emulator.stop(session.process)
         finally:
             self._set_session(None)
         self._remember_snapshot(session, started)

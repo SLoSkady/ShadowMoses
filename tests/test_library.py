@@ -81,3 +81,16 @@ class LibraryTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ForceCloseTests(unittest.TestCase):
+    def test_close_kill_option(self):
+        lib = Library.from_dict({"games": [
+            {"id": "ds", "title": "Dead Space", "platform": "pc", "command": "ds.exe", "close": "kill"},
+            {"id": "hk", "title": "Hollow Knight", "platform": "pc", "command": "hk.exe"},
+        ], "bonus": ["ds", "hk"]}, Path("C:/ssd"))
+        self.assertTrue(lib.game("ds").force_close)
+        self.assertFalse(lib.game("hk").force_close)
+        with self.assertRaises(LibraryError):
+            Library.from_dict({"games": [{"id": "x", "title": "X", "platform": "pc", "command": "x.exe",
+                                          "close": "nicely"}]}, Path("C:/ssd"))
