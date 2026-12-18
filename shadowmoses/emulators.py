@@ -104,6 +104,9 @@ def find_bios(folder: Path) -> str:
     raise LaunchError(f"Не найден BIOS (файл 4 МБ) в папке {folder}")
 
 
+DIALOG_CLASS = "#32770"  # стандартное окно-вопрос Windows (MessageBox)
+
+
 class Emulator:
     """Общая часть: проверка файлов, настройка ini, запуск, вывод окна вперёд, закрытие."""
 
@@ -270,6 +273,24 @@ class Emulator:
         if process.poll() is None:
             log.warning("Не удалось удержать окно %s впереди", self.name)
 
+    def _wait_closed(self, process, timeout: float, before: set[int], sleep=time.sleep,
+                     clock=time.monotonic) -> bool:
+        """Ждать, пока игра закроется сама. False — пора закрывать принудительно: не успела за timeout
+        или в ответ спросила «Вы уверены?» (Dead Space) — такое окно с геймпада не нажать."""
+        deadline = clock() + timeout
+        while clock() < deadline:
+            if process.poll() is not None:
+                return True
+            asked = [h for h in winapi.windows_of_process(process.pid, visible_only=True)
+                     if h not in before and winapi.class_name(h) == DIALOG_CLASS]
+            if asked:
+                log.info("%s спросил подтверждение выхода («%s») — закрываю сам", self.name,
+                         winapi.window_title(asked[0]))
+                return False
+            sleep(0.2)
+        log.warning("%s не закрылся за %s с — завершаю принудительно", self.name, timeout)
+        return False
+
     def stop(self, process, timeout: float = 10.0) -> None:
         """Закрыть игру: сначала вежливо (как крестиком), если не вышло — принудительно."""
         if process.poll() is not None:
@@ -280,14 +301,12 @@ class Emulator:
         hwnds = winapi.windows_of_process(process.pid, visible_only=True)
         if not hwnds:
             hwnds = [h for h in winapi.windows_of_process(process.pid) if "QWindow" in winapi.class_name(h)]
+        before = set(winapi.windows_of_process(process.pid))
         for hwnd in hwnds:
             winapi.post_close(hwnd)
-        try:
-            process.wait(timeout)
+        if self._wait_closed(process, timeout, before):
             log.info("%s закрыт", self.name)
             return
-        except subprocess.TimeoutExpired:
-            log.warning("%s не закрылся за %s с — завершаю принудительно", self.name, timeout)
         process.kill()
         try:
             process.wait(5)

@@ -185,3 +185,40 @@ class EmulatorTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class QuitConfirmationTests(unittest.TestCase):
+    """Dead Space на «закрыть» спрашивает «Вы уверены?» — окно с геймпада не нажать, закрываем сами."""
+
+    def wait(self, windows, alive=True):
+        from unittest import mock
+        from shadowmoses import emulators as em
+
+        class Proc:
+            pid = 42
+
+            def poll(self):
+                return None if alive else 0
+
+        t = [0.0]
+        emulator = em.Emulator.__new__(em.Emulator)
+        emulator.name = "ПК"
+        with mock.patch.object(em.winapi, "windows_of_process", lambda pid, visible_only=False: windows), \
+                mock.patch.object(em.winapi, "class_name", lambda h: em.DIALOG_CLASS if h == 2 else "Game"), \
+                mock.patch.object(em.winapi, "window_title", lambda h: "Dead Space"):
+            result = emulator._wait_closed(Proc(), 10.0, {1}, sleep=lambda s: t.__setitem__(0, t[0] + s),
+                                           clock=lambda: t[0])
+        return result, t[0]
+
+    def test_dialog_means_kill_at_once(self):
+        result, waited = self.wait([1, 2])
+        self.assertFalse(result)
+        self.assertLess(waited, 1.0)
+
+    def test_closed_by_itself(self):
+        self.assertEqual(self.wait([1], alive=False), (True, 0.0))
+
+    def test_no_answer_waits_until_timeout(self):
+        result, waited = self.wait([1])
+        self.assertFalse(result)
+        self.assertGreaterEqual(waited, 10.0)
