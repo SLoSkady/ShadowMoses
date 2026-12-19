@@ -522,6 +522,25 @@ def main(argv: list[str] | None = None) -> int:
         threading.Thread(target=resume, name="resume", daemon=True).start()
     combo.start()
     swap_combo.start()
+
+    def check_components() -> None:
+        """Чего не хватает Windows для игр (Visual C++, DirectX 9) — сказать сразу, а не когда игра не запустится."""
+        time.sleep(15)  # после заставки, чтобы уведомление не потерялось
+        try:
+            from . import components
+            lacking = components.missing()
+        except Exception:
+            log.exception("Проверка компонентов")
+            return
+        if not lacking:
+            log.info("Компоненты для игр на месте (Visual C++, DirectX 9)")
+            return
+        log.warning("Не хватает компонентов для игр: %s", components.describe(lacking))
+        tray.notify("Не хватает компонентов для игр",
+                    f"{', '.join(c.name for c in lacking)}. Запустите «Установить компоненты для игр» "
+                    "на накопителе консоли (один раз).", "warning")
+
+    threading.Thread(target=check_components, name="components", daemon=True).start()
     shot_combo.start()
     monitor.start()
     if args.quit_after:

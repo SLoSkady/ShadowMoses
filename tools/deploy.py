@@ -4,9 +4,11 @@
 
 1. Кладёт официальный «встраиваемый» Python с python.org в System\\python (проверяет подпись файлов).
 2. Копирует программу в System\\app\\shadowmoses.
-3. Создаёт в корне SSD «Запустить консоль.cmd», «Установить автозапуск.cmd», «Удалить автозапуск.cmd»
-   и «Настроить гнёзда геймпадов.cmd».
-4. Кладёт рядом с эмуляторами библиотеки Visual C++ (если их там ещё нет).
+3. Создаёт в корне SSD «Запустить консоль.cmd», «Установить автозапуск.cmd», «Удалить автозапуск.cmd»,
+   «Настроить гнёзда геймпадов.cmd» и «Установить компоненты для игр.cmd» (Visual C++ и DirectX 9
+   из System\redist, с проверкой, что всё встало — shadowmoses.components).
+4. Кладёт рядом с эмуляторами библиотеки Visual C++ (если их там ещё нет) — тогда PS1/PS2 запускаются
+   даже на компьютере, где Visual C++ не установлен.
 5. Проверяет список игр.
 
 Перед копированием останавливает запускатель и программу (иначе запускатель перезапустит её
@@ -39,7 +41,26 @@ SIGNED_FILES = ("python.exe", "pythonw.exe", "python312.dll")
 SIGNER = "Python Software Foundation"
 # ..\app — папка с программой; import site выключен, как в обычном встраиваемом Python
 PTH_TEXT = "python312.zip\n.\n..\\app\n\n# Uncomment to run site.main() automatically\n#import site\n"
-VC_RUNTIME = ("msvcp140.dll", "vcruntime140.dll", "vcruntime140_1.dll")
+# всё, что эмуляторы берут из Visual C++ 2015–2022 (по их таблицам импорта)
+VC_RUNTIME = ("msvcp140.dll", "vcruntime140.dll", "vcruntime140_1.dll", "msvcp140_1.dll", "msvcp140_2.dll",
+              "msvcp140_atomic_wait.dll")
+COMPONENTS_CMD = "Установить компоненты для игр.cmd"
+COMPONENTS_TEXT = (
+    "@echo off\r\n"
+    "chcp 65001 >nul\r\n"
+    "rem Ставит то, без чего на чистом компьютере не запустятся MGS4, Rising, Dead Space и эмуляторы:\r\n"
+    "rem Visual C++ 2015-2022 (x64 и x86) и DirectX 9 (June 2010) из System\\redist - официальные, от Microsoft.\r\n"
+    "rem В конце проверяет, что всё встало. Повторный запуск ничего не сломает.\r\n"
+    "net session >nul 2>&1\r\n"
+    "if errorlevel 1 (\r\n"
+    "    echo Нужны права администратора - Windows сейчас спросит разрешение.\r\n"
+    "    powershell -NoProfile -Command \"Start-Process -FilePath '%~f0' -Verb RunAs\"\r\n"
+    "    exit /b\r\n"
+    ")\r\n"
+    "\"%~dp0System\\python\\python.exe\" -m shadowmoses.components install \"%~dp0System\\redist\"\r\n"
+    "echo.\r\n"
+    "pause\r\n"
+)
 LAUNCHERS = {
     "Запустить консоль.cmd": "-m shadowmoses",
     "Установить автозапуск.cmd": "-m shadowmoses.install install",
@@ -109,6 +130,15 @@ def write_launchers(root: Path) -> None:
         print(f"Создан {root / name}")
 
 
+def write_components_installer(root: Path) -> None:
+    (root / COMPONENTS_CMD).write_bytes(COMPONENTS_TEXT.encode("utf-8"))
+    print(f"Создан {root / COMPONENTS_CMD}")
+    redist = root / "System" / "redist"
+    lost = [n for n in ("vc_redist.x64.exe", "vc_redist.x86.exe", "dx_jun2010.exe") if not (redist / n).is_file()]
+    if lost:
+        print(f"ВНИМАНИЕ: в {redist} нет {', '.join(lost)} — установщик компонентов их не поставит")
+
+
 def copy_vc_runtime(root: Path) -> None:
     system32 = Path(os.environ.get("SystemRoot", r"C:\Windows")) / "System32"
     emulators = root / "Emulators"
@@ -162,6 +192,7 @@ def main() -> int:
     ensure_python(layout.system, args.python_zip)
     copy_app(layout.system)
     write_launchers(root)
+    write_components_installer(root)
     copy_vc_runtime(root)
     check_library(root)
     restart_autostart()
