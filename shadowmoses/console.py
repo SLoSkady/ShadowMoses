@@ -17,6 +17,7 @@ from pathlib import Path
 from typing import Callable, Iterable
 
 from .emulators import NORMAL_PORTS, Emulator, LaunchError, Ports
+from . import awards as medals
 from . import settings as prefs_menu
 from . import trouble
 from .library import BonusFolder, Disc, Game, Library, normalize_label
@@ -95,6 +96,9 @@ HINTS_SHOTS_EMPTY = [("назад", "circle"), ("открыть", "cross")]
 HINTS_TOTAL = [("назад", "circle"), ("обнулить всё", "triangle"), ("подробнее", "cross")]
 HINTS_GAME = [("назад", "circle"), ("обнулить", "triangle")]
 HINTS_BACK = [("назад", "circle")]
+HINTS_AWARDS = [("назад", "circle"), ("сбросить", "triangle"), ("открыть", "cross")]
+AWARDS_TITLE = "Награды"
+AWARDS_HELP = "За что их дают, видно в списке. Некоторые — тайные"
 SHOTS_TITLE = "Снимки экрана"
 CONFIRM_DELETE_SHOTS = "Да, удалить все снимки"
 SHOTS_HELP = "Зажмите SELECT + R1 в игре на 2 секунды — снимок появится здесь"
@@ -108,6 +112,7 @@ CONFIRM_NO = "Нет, вернуться"
 CONFIRM_EXIT = "Да, выйти из игры"
 CONFIRM_CLOSE = "Да, закрыть меню"
 CONFIRM_RESET = "Да, обнулить"
+CONFIRM_AWARDS = "Да, начать собирать заново"
 BONUS_EMPTY = "Скоро здесь появятся новые игры"
 
 
@@ -272,6 +277,10 @@ class Console:
         trouble_page: Callable[[str, list[str]], None] = lambda title, lines: None,
         intros: Callable[[], Iterable[str]] = lambda: (),
         watch_intro: Callable[[str], int | None] = lambda name: None,
+        awards: "medals.AwardStore | None" = None,
+        spirit: Callable[[], int | None] | None = None,
+        disc_game: Callable[[], int | None] | None = None,
+        on_event: Callable[[str], None] = lambda name: None,
     ):
         self._library = library
         self._emulators = emulators
@@ -301,6 +310,10 @@ class Console:
         self._trouble_page = trouble_page  # страница «Игра не запустилась»: что случилось и что делать
         self._intros = intros  # у каких игр есть своя заставка (имена); пусто — тайного списка нет
         self._watch_intro = watch_intro  # показать заставку с таким именем: None — дальше меню, CANCELLED — закрыли
+        self._awards = awards  # награды: строка в «Статистике» (None — строки нет)
+        self._spirit = spirit  # дух консоли: тайный код в «Статистике»; None — назад, CANCELLED — меню закрыли
+        self._disc_game = disc_game  # мини-игра: тайный код в «Бонусе»; None — назад, CANCELLED — меню закрыли
+        self._on_event = on_event  # за это бывают награды: "code", "swap", "disc2"
         self._launched: tuple[int, float] = (0, 0.0)  # id последней запущенной сессии и когда она запустилась
         self._controls = controls  # страницы «Управление» (None — пункта нет): None — назад, CANCELLED — меню закрыли
         self._totals = totals  # «Всего»: итоги в цифрах — None — назад, CANCELLED — меню закрыли
@@ -471,6 +484,7 @@ class Console:
             CONFIRM_CLOSE: "Открыть снова: RESET или зажать SELECT + START",
             CONFIRM_RESET: "Время и число запусков начнут считаться заново",
             CONFIRM_DELETE_SHOTS: "Все снимки экрана пропадут насовсем",
+            CONFIRM_AWARDS: "Пропадут все награды и рекорд мини-игры",
             STATS_TITLE: "Сколько времени сыграно в каждую игру",
             ABOUT_TITLE: "Модель, версия программы и что есть на консоли",
             CONTROLS_TITLE: "Какие кнопки что делают. Там же проверка геймпада",
@@ -556,6 +570,7 @@ class Console:
             if choice is None or choice < 0:
                 return
             if choice == SECRET:
+                self._on_event("code")
                 if self._intros_menu():
                     return
                 continue
@@ -618,8 +633,8 @@ class Console:
                 return True
 
     def _stats_menu(self) -> bool:
-        """«Статистика»: первым — «Снимки экрана» (✕ — сетка превью), дальше время по играм,
-        △ на игре — обнулить (с подтверждением). True — меню закрыли снаружи."""
+        """«Статистика»: первым — «Снимки экрана» (✕ — сетка превью), потом «Награды», дальше время по играм,
+        △ на игре — обнулить (с подтверждением). Тайный код — дух консоли. True — меню закрыли снаружи."""
         while True:
             rows = self._stats.items()
             shots = self._shot_count(None)
@@ -627,6 +642,10 @@ class Console:
             entries: list[tuple[str | None, str, str]] = [
                 (SHOTS_TITLE, f"{SHOTS_TITLE}  · {shots}" if shots else SHOTS_TITLE,
                  f"{shots_note(shots)[3:].capitalize()} · ✕ — открыть, △ — удалить все" if shots else SHOTS_HELP)]
+            if self._awards is not None:
+                got, total = self._awards.count()
+                entries.append((AWARDS_TITLE, f"{AWARDS_TITLE}  · {got} из {total}", AWARDS_HELP))
+            first_game = len(entries)
             if rows:
                 entries.append((None, f"Всего  · {duration(sum(v.get('seconds', 0) for _k, v in rows))}",
                                 "Итоги в цифрах: время, запуски, любимая игра"))
@@ -638,9 +657,9 @@ class Console:
                 entries.append((game_id, f"{title}  · {duration(entry.get('seconds', 0))}",
                                 f"Запусков: {launches} · последний раз: {last}"))
             texts = [e[1] for e in entries]
-            per_item = [HINTS_SHOTS if shots else HINTS_SHOTS_EMPTY]
+            per_item = [HINTS_SHOTS if shots else HINTS_SHOTS_EMPTY] + [HINTS_AWARDS] * (first_game - 1)
             games = {entry_id: self._library.game(entry_id) for entry_id, _entry in rows}
-            covers = [None, None] + [self._cover_of(games[entry_id]) if games[entry_id] else () for entry_id in games]
+            covers = [None] * (first_game + 1) + [self._cover_of(games[entry_id]) if games[entry_id] else () for entry_id in games]
             if rows:
                 per_item += [HINTS_TOTAL] + [HINTS_GAME] * len(rows)
             else:
@@ -649,17 +668,23 @@ class Console:
             self._extra_desc = {e[1]: e[2] for e in entries}
             try:
                 choice = self._menu(STATS_TITLE, texts, hints=STATS_SHOT_HINTS, triangle=True, cross=True,
-                                    item_hints=per_item, covers=covers)
+                                    item_hints=per_item, covers=covers, **({"secret": True} if self._spirit else {}))
             finally:
                 self._extra_desc = {}
             if choice is None:
                 return False
             if choice < 0:
                 return True
+            if choice == SECRET:
+                if self._spirit() == CANCELLED_MENU:
+                    return True
+                continue
             if choice < TRIANGLE:
                 if choice == 0 and self._gallery() == CANCELLED_MENU:  # и пустая: там «Снимков пока нет»
                     return True
-                if choice == 1 and rows and self._totals() == CANCELLED_MENU:
+                if 0 < choice < first_game and self._awards_menu():
+                    return True
+                if choice == first_game and rows and self._totals() == CANCELLED_MENU:
                     return True
                 continue  # ✕ на игре ничего не делает — обнуляет только △ (с подтверждением)
             if choice - TRIANGLE == 0:  # △ на «Снимках экрана» — удалить все снимки
@@ -672,6 +697,14 @@ class Console:
                     self._delete_shots()
                     log.info("Все снимки экрана удалены")
                 continue
+            if choice - TRIANGLE < first_game:  # △ на «Наградах» — собирать с начала
+                answer = self._confirm("Сбросить награды?", CONFIRM_AWARDS)
+                if answer == "cancel":
+                    return True
+                if answer == "yes":
+                    self._awards.reset()
+                    log.info("Награды сброшены")
+                continue
             if choice - TRIANGLE >= len(entries):
                 continue  # △ на «Пока ничего не сыграно» — нечего обнулять
             game_id, text = entries[choice - TRIANGLE][:2]
@@ -683,6 +716,15 @@ class Console:
             if answer == "yes":
                 self._stats.reset(game_id)
                 log.info("Статистика обнулена: %s", name)
+
+    def _awards_menu(self) -> bool:
+        """«Награды»: какие есть и за что, справа — медаль выбранной. True — меню закрыли снаружи."""
+        rows = self._awards.rows()
+        choice = self._menu(AWARDS_TITLE, [medals.label(award, when) for award, when in rows], hints=HINTS_BACK,
+                            item_hints=[HINTS_BACK] * len(rows), covers=[()] * len(rows),
+                            medals=[(award, when is not None) for award, when in rows],
+                            notes=[medals.note(award, when) for award, when in rows])
+        return choice is not None and choice < 0
 
     def _confirm(self, title: str, yes: str, cover: tuple[str, ...] | None = None) -> str:
         """Подтверждение: «Нет» стоит первым — случайное ✕ ничего не сделает. cover — вопрос про эту игру.
@@ -720,14 +762,19 @@ class Console:
     def _bonus_menu(self, title: str = "Бонус", entries: list | None = None) -> bool:
         """Раздел «Бонус» (и папки внутри него). True — меню больше не нужно (игра запущена или меню
         закрыли), False — «назад» на уровень выше."""
+        secret = {"secret": True} if entries is None and self._disc_game is not None else {}  # тайный код — мини-игра
         entries = list(self._library.bonus if entries is None else entries)
         while True:
             covers = [self._cover_of(e) if isinstance(e, Game) and e.platform != "doc" else None for e in entries]
             self._extra_desc = {e.title: e.note for e in entries if isinstance(e, Game) and e.note}
             try:
-                pick = self._menu(title, [e.title for e in entries] or [BONUS_EMPTY], covers=covers)
+                pick = self._menu(title, [e.title for e in entries] or [BONUS_EMPTY], covers=covers, **secret)
             finally:
                 self._extra_desc = {}
+            if pick == SECRET:
+                if self._disc_game() == CANCELLED_MENU:
+                    return True
+                continue
             if pick is None or not entries:
                 return pick is not None and pick < 0
             if pick < 0:
@@ -896,6 +943,7 @@ class Console:
         self._watch_process(self._session)
         self._on_game_started(self._session)
         self.notify(session.game.title, note, "info")
+        self._on_event("swap")
 
     # --- запуск и остановка --------------------------------------------------
 
@@ -911,6 +959,7 @@ class Console:
                 session.disc = disc
                 self._set_session(session)
                 self.notify(game.title, f"Диск {disc.number}", "info")
+                self._on_event("disc2")
                 return
             log.warning("Сменить диск на ходу не вышло — перезапускаю игру с диска %d", disc.number)
 

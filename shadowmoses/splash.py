@@ -9,8 +9,10 @@
   (имя — id игры, метка диска или сборника, как у коробок),
   covers/ — коробки игр, которые стоят справа от списка (covers.py),
   player/ — плеер: коробки альбомов, диски и разобранный звук для эквалайзера (player_view.py),
-  open.wav / move.wav / ok.wav / back.wav — звуки меню. Ничего из этого не обязательно:
-  без кадров фон — просто синий градиент, без звуков — тишина.
+  open.wav / move.wav / ok.wav / back.wav — звуки меню, award.wav — новая награда, spirit*.wav, bit, gold, crack,
+  level, stop и discgame.wav — голоса пасхалок (чего нет, вместо того — похожий звук меню, см. SOUND_FALLBACK),
+  intro.beat рядом с intro.wav — вибрация геймпада в такт заставке (BEAT_RATE байт в секунду). Ничего из этого
+  не обязательно: без кадров фон — просто синий градиент, без звуков — тишина.
 
 Как устроено:
   * поток «декодер» заранее распаковывает следующие кадры фона (JPEG) сразу в размер экрана;
@@ -34,15 +36,24 @@ import logging
 import math
 import threading
 import time
+import warnings
 import wave
+from collections import deque
 from ctypes import wintypes as wt
 from pathlib import Path
 from typing import Iterable
 
-from . import APP_NAME, controls, gdip, reader, waveout, wic, winapi
+from . import APP_NAME, awards, controls, gdip, reader, waveout, wic, winapi
 from .inputblock import BLOCK
 from .gdip import argb
 from .tray import WNDCLASSW
+
+try:
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")  # в Python 3.13 этого модуля уже нет — тогда считаем сами
+        import audioop
+except ImportError:
+    audioop = None
 
 log = logging.getLogger(__name__)
 # Часы отрисовки. time.monotonic в Python 3.12 тикает раз в 15,6 мс — почти целый кадр: по нему движение
@@ -113,7 +124,8 @@ LIGHT = ("Bahnschrift Light SemiCondensed", "Bahnschrift", "Segoe UI Light", "Se
 SEMILIGHT = ("Bahnschrift SemiLight SemiCondensed", "Bahnschrift", "Segoe UI Semilight", "Segoe UI")
 
 INSERT_DISC = "Вставьте диск, чтобы начать игру"
-SOUND_FALLBACK = {"shot": "ok", "secret": "ok"}
+SOUND_FALLBACK = {"shot": "ok", "secret": "ok", "award": "ok", "gold": "ok", "level": "open", "crack": "back",
+                  "stop": "back", "bit": "move", **{f"spirit{i}": "move" for i in range(1, 6)}}
 UI_SOUND_GAIN = 0.5  # звуки меню и снимка — вдвое тише громкости игр (на полной они резали слух)
 SOUND_GAIN = {"back": 0.55}  # «назад» — низкий долгий звон, на одной громкости с остальными он громче  # нет своего звука в теме (shot.wav) — играет этот"
 PLAY_PREFIX = "Играть: "  # пункт главного меню, когда диск уже в приводе — тогда «Вставьте диск» не пишем
@@ -128,6 +140,9 @@ PRESS_FILL = argb(110, 170, 210, 255)
 SEEK_LABEL = 1.2   # сколько секунд видно «+10 с» после перемотки
 SEEK_FLASH = 0.45  # бегунок вспыхивает
 TOAST_TIME = 6.0
+AWARD_TIME = 6.5   # столько видна плашка новой награды
+TOAST_Y = 112      # плашки справа — под строкой с часами и геймпадами; вторая — ещё ниже
+BEAT_RATE = 60     # вибрация заставки (файл .beat): столько значений в секунду
 SAVER_FADE_IN, SAVER_FADE_OUT = 1.5, 0.5  # заставка простоя проявляется медленно, уходит быстро                                # секунд висит карточка «Сейчас играет»
 PAGE_TEXT = 21                                  # размер текста книжки (в единицах 1280 × 720)
 PAGE_TEXT_COLOR = argb(235, 232, 240, 255)
@@ -217,12 +232,14 @@ def scaled_wav(data: bytes, volume: float) -> bytes:
         return data
     if params.sampwidth != 2:
         return data
-    samples = array.array("h", frames)
-    samples = array.array("h", (int(v * volume) for v in samples))
+    if audioop is not None:  # на С: длинный звук — за миллисекунды, и отрисовка меню в это время не ждёт
+        frames = audioop.mul(frames, 2, volume)
+    else:
+        frames = array.array("h", (int(v * volume) for v in array.array("h", frames))).tobytes()
     out = io.BytesIO()
     with wave.open(out, "wb") as w:
         w.setparams(params)
-        w.writeframes(samples.tobytes())
+        w.writeframes(frames)
     return out.getvalue()
 
 
@@ -801,6 +818,11 @@ class Painter:
         self.pad = None     # → gamepad.PadState: что нажато сейчас — для страницы «Управление»
         self._pad_picture = controls.PadPicture()
         self._covers: dict[tuple, object] = {}
+        self.cat = None                # → cat.Cat: гуляет по главному меню, когда его долго не трогают
+        self.awards: deque = deque()   # награды, которые ещё не показали (awards.Award)
+        self.on_award = lambda: None   # плашка награды выехала — звук
+        self._award_now: tuple | None = None
+        self._award_y = float(TOAST_Y)
 
     def _fit(self, g, text: str, names, size: float, max_width: float):
         """Шрифт, которым текст влезает в ширину: уменьшаем до 60 %, дальше — «…» на конце."""
@@ -919,6 +941,7 @@ class Painter:
                 self._music(g, width, height, plan, now, playing)
             if saver > 0.001:
                 self._screensaver(g, width, height, now, saver)
+            self._extras(g, width, height, scale(width, height), now, dt, screens[-1], playing)
 
     def _screensaver(self, g, width, height, now, k) -> None:
         """Заставка простоя: меню погасло, по экрану медленно плывут логотип и часы (ничего не выжигается)."""
@@ -1276,7 +1299,7 @@ class Painter:
 
     def _buttons(self, g, width, height, s, hints) -> None:
         """Подсказки кнопок справа внизу: [(слово, значок)], справа налево. Значки рисуем сами —
-        не во всех шрифтах они есть: cross ✕, circle ○, triangle △, square □, lr ‹ ›, r2 «R2»."""
+        не во всех шрифтах они есть: cross ✕, circle ○, triangle △, square □, lr ‹ ›, ud ︿ ﹀, r2 «R2»."""
         font = g.font(LIGHT, 26 * s)
         y = height - 65 * s
         x = width - 80 * s
@@ -1303,6 +1326,11 @@ class Painter:
                     g.line(HINT_COLOR, tip - sx * icon * 0.7, y - icon * 0.8, tip, y, pen)
                     g.line(HINT_COLOR, tip, y, tip - sx * icon * 0.7, y + icon * 0.8, pen)
                 cx -= icon * 0.2
+            elif kind == "ud":
+                for sy in (-1, 1):
+                    tip = y + sy * icon * 1.35
+                    g.line(HINT_COLOR, cx - icon * 0.8, tip - sy * icon * 0.7, cx, tip, pen)
+                    g.line(HINT_COLOR, cx, tip, cx + icon * 0.8, tip - sy * icon * 0.7, pen)
             elif kind in PILLS:  # кнопки-«таблетки» с подписью: R2, L1 R1
                 label, bw = PILLS[kind]
                 bw *= s
@@ -1423,6 +1451,8 @@ class Painter:
             self._grid(g, width, height, s, page)
         elif kind == "controls":
             controls.draw_page(g, width, height, s, page, self._pad_picture, self._logo_image())
+        elif kind == "scene":
+            pass  # живая страница рисует себя сама, каждый кадр (_scene)
         elif kind == "numbers":
             g.text(page.get("title", ""), g.font(LIGHT, 40 * s), TEXT, reader.TEXT_X * s, reader.HEAD_Y * s,
                    width, reader.HEAD_H * s)
@@ -1590,12 +1620,15 @@ class Painter:
             g.text(items[selected], self._fit(g, items[selected], LIGHT, 40 * s, box), a(_mul_alpha(TEXT, near)),
                    left + 30 * s + dx, top, box, bottom - top)
             self._description(g, width, height, s, screen, now, alpha, dx)
+            self._medal(g, width, s, screen, now, alpha)
             return
         if screen.is_page:
             if state["page"].get("kind") == "controls":
                 self._pad_picture.follow(self.pad, dt)
                 cx, cy, k = controls.place(width, height, s)
                 self._pad_picture.live(g, cx + dx, cy, k, alpha)
+            elif state["page"].get("kind") == "scene":
+                self._scene(g, width, height, s, state["page"]["scene"], now, dt, alpha)
             self._press_feedback(g, width, height, s, screen, now, alpha, dx)
             return
         if state.get("intro"):
@@ -1609,6 +1642,78 @@ class Painter:
                 k = 0.5 + 0.5 * math.cos(2 * math.pi * (t * 1.2 - i / 3))
                 g.ellipse(a(argb(round(80 + 175 * k), 170, 205, 255)), width / 2 + (i - 1) * 24 * s + dx,
                           top + 170 * s, 5 * s)
+
+
+    @staticmethod
+    def _scene(g, width, height, s, scene, now, dt, alpha) -> None:
+        """Живая страница: дух консоли, мини-игра. Ошибка в ней меню не мешает: picker.live() её закроет."""
+        if scene.failed:
+            return
+        try:
+            scene.live(g, width, height, s, now, dt, alpha)
+        except Exception:
+            log.exception("Живая страница сломалась")
+            scene.failed = True
+
+    def _medal(self, g, width, s, screen: Screen, now, alpha) -> None:
+        """Список наград: справа, на месте коробки, — медаль выбранной. Сменилась — разворачивается лицом."""
+        rows, selected = screen.state.get("medals") or [], screen.state.get("selected", 0)
+        if selected >= len(rows) or rows[selected] is None:
+            return
+        award, earned = rows[selected]
+        t = now - screen.desc_since if screen.desc_sel == selected else 10.0
+        k = ease(t / 0.25) * alpha
+        x, y = (760 * s + width - 80 * s) / 2, 330 * s
+        turn = -80 * (1 - ease_out(t / 0.7)) + 24 * math.sin(now * 0.9)
+        awards.medal(g, x, y, 150 * s, award, k, earned, turn)
+        g.text(awards.GRADES[award.grade] if earned else "Ещё не получена", g.font(LIGHT, 24 * s),
+               _mul_alpha(HINT_COLOR, k), x - 200 * s, y + 166 * s, 400 * s, 40 * s, gdip.ALIGN_CENTER)
+
+    def _award(self, g, width, s, now, dt, newest: Screen, music: dict | None) -> None:
+        """Новая награда выезжает справа. Ждёт, пока на экране обычное меню: ни загрузке, ни разговору с духом,
+        ни мини-игре она не мешает."""
+        toast = music is not None and 0 <= now - music.get("announce", 0.0) < TOAST_TIME  # «Сейчас играет»
+        level = TOAST_Y + (112 if toast else 0)
+        if self._award_now is None:
+            calm = newest.is_menu or newest.is_page and newest.state["page"].get("kind") != "scene"
+            if not self.awards or not calm or now - newest.since < CROSSFADE:
+                return
+            self._award_now, self._award_y = (self.awards.popleft(), now), level
+            threading.Thread(target=self.on_award, name="award", daemon=True).start()
+        award, since = self._award_now
+        t = now - since
+        if t >= AWARD_TIME:
+            self._award_now = None
+            return
+        self._award_y += (level - self._award_y) * (1 - math.exp(-9 * dt))
+        k = ease_out(t / 0.7) * (1 - ease((t - (AWARD_TIME - 0.6)) / 0.6))
+        if k <= 0.01:
+            return
+        a = lambda color: _mul_alpha(color, k)  # noqa: E731
+        w, h = 430 * s, 100 * s
+        x, y = round(width - (w + 40 * s) * k), round(self._award_y * s)
+        g.rounded(x, y, w, h, 12 * s, fill=a(PANEL_FILL), outline=a(PANEL_LINE), width=max(1.0, 1.5 * s))
+        mx, my = x + 56 * s, y + h / 2
+        shine = max(0.0, 1 - abs(t - 0.75) / 0.6)
+        if shine > 0.01:
+            g.glow(a(argb(round(200 * shine), *awards.METALS[award.grade][0])), mx, my, 74 * s)
+        awards.medal(g, mx, my, 39 * s, award, k, True, 360 * (1 - ease_out((t - 0.15) / 1.3)) + 16 * math.sin(now * 1.4))
+        tx, tw = x + 108 * s, w - 124 * s
+        g.text(f"Награда  · {awards.GRADES[award.grade].lower()}", g.font(LIGHT, 16 * s), a(HINT_COLOR), tx, y + 10 * s, tw, 22 * s)
+        g.text(award.title, self._fit(g, award.title, SEMILIGHT, 26 * s, tw), a(TEXT), tx - 2 * s, y + 31 * s, tw, 34 * s)
+        g.text(award.text, self._fit(g, award.text, LIGHT, 17 * s, tw), a(HINT_COLOR), tx, y + 65 * s, tw, 24 * s)
+
+    def _extras(self, g, width, height, s, now, dt, newest: Screen, music: dict | None) -> None:
+        """Кот и награды — поверх всего. Сломается — меню останется, просто без них."""
+        try:
+            if self.cat is not None:
+                self.cat.follow(width / s, dt)
+                self.cat.draw(g, width, height, s)
+            self._award(g, width, s, now, dt, newest, music)
+        except Exception:
+            log.exception("Кот и награды: до перезапуска обойдёмся без них")
+            self.cat, self._award_now = None, None
+            self.awards.clear()
 
 
 DESC_FADE = 0.3   # подсказка к пункту проявляется при смене выбора
@@ -1643,7 +1748,9 @@ class Splash:
         self._saver_since = 0.0
         self.volume = 1.0   # громкость звуков меню — та же, что у игр (0…1)
         self._sounds: dict = {}
+        self.rumble = None  # → gamepad.XInput.rumble: геймпад вздрагивает в такт заставке
         self._painter = Painter(self.theme)
+        self._painter.on_award = self._award_shown
         from .covers import Covers  # не наверху файла: covers сам берёт отсюда рисование и распаковку
         self._covers = self._painter.covers = Covers(theme_folder / "covers" if theme_folder else None)
         if theme_folder is not None and (theme_folder / "player" / "albums" / "covers.json").is_file():
@@ -1730,7 +1837,30 @@ class Splash:
             self._intro_over = clock() if self._visible else None
         self._decoder.activate(False)  # фон меню заставка включит сама, под конец
         user32.PostMessageW(self.hwnd, WM_SPLASH_SHOW, 1, 0)
+        if self.rumble is not None and wave_file is not None:
+            threading.Thread(target=self._rumble_along, args=(intro, wave_file.with_suffix(".beat")), name="intro-beat",
+                             daemon=True).start()
         return True
+
+    def _rumble_along(self, intro: IntroDecoder, beat: Path) -> None:
+        """Геймпад вздрагивает вместе с ударами заставки. Файл .beat рядом со звуком — сила вибрации (0…255),
+        BEAT_RATE значений в секунду; нет его — заставка без вибрации."""
+        if not beat.is_file():
+            return
+        last = 0
+        try:
+            levels = beat.read_bytes()
+            while self._intro is intro and (i := int((clock() - intro.started) * BEAT_RATE)) < len(levels):
+                level = levels[i] if i >= 0 else 0
+                if level != last:
+                    self.rumble(level / 255)
+                    last = level
+                time.sleep(0.008)
+        except Exception:
+            log.exception("Вибрация заставки")
+        finally:
+            if last:
+                self.rumble(0.0)
 
     def _intro_wave(self, path: Path | None) -> "waveout.WaveOut | None":
         if path is None:
@@ -1795,14 +1925,16 @@ class Splash:
 
     def show_menu(self, title: str, items: list[str], selected: int, hint: str = "",
                   hints: list | None = None, note: str = "", player: bool = False,
-                  descriptions: list[str] | None = None, covers: list | None = None) -> None:
+                  descriptions: list[str] | None = None, covers: list | None = None,
+                  medals: list | None = None) -> None:
         """Меню (главное по RESET или выбор игры сборника). Пока оно открыто, окно само не прячется.
         hints — подсказки кнопок внизу справа [(слово, значок)], note — строка внизу слева,
-        covers — чья коробка справа у каждого пункта: имена картинок; None у пункта — как в set_covers()."""
+        covers — чья коробка справа у каждого пункта: имена картинок; None у пункта — как в set_covers().
+        medals — вместо коробки награда: у каждого пункта (awards.Award, получена ли) или None."""
         if self.hwnd:
             self._set_state({"title": title, "subtitle": hint, "items": list(items), "selected": selected,
                              "hints": hints, "note": note, "player": player, "descriptions": descriptions,
-                             "covers": covers})
+                             "covers": covers, "medals": medals})
             user32.PostMessageW(self.hwnd, WM_SPLASH_SHOW, 1, 0)
 
     def show_page(self, page: dict, pos: str, direction: int = 1) -> None:
@@ -1846,6 +1978,29 @@ class Splash:
             return False
         player.on = on
         return True
+
+    def award(self, award) -> None:
+        """Показать новую награду: сразу, если открыто меню, иначе — когда его откроют."""
+        self._painter.awards.append(award)
+
+    def _award_shown(self) -> None:
+        """Плашка награды выехала (зовётся в отдельном потоке): звук и короткий толчок геймпада."""
+        self.play("award")
+        if self.rumble is not None:
+            try:
+                self.rumble(0.4)
+                time.sleep(0.12)
+            finally:
+                self.rumble(0.0)
+
+    def set_cat(self, cat) -> None:
+        """Кот (cat.Cat), который выходит погулять по главному меню."""
+        self._painter.cat = cat
+
+    def idle_for(self, seconds: float | None) -> None:
+        """Сколько секунд не трогают главное меню (None — открыто не оно): по этому числу живёт кот."""
+        if self._painter.cat is not None:
+            self._painter.cat.idle = seconds
 
     def set_covers(self, default) -> None:
         """default() → чья коробка стоит справа на пунктах не про игру: диск в приводе или идущая игра."""
@@ -1945,6 +2100,10 @@ class Splash:
         self._stop = True
         self._wake.set()
         self._decoder.stop()
+        if self._intro is not None and self.rumble is not None:
+            self._intro = None  # закрыли посреди заставки: геймпад не должен остаться гудеть
+            time.sleep(0.05)
+            self.rumble(0.0)
         if self._render_thread is not None:
             self._render_thread.join(1.0)
         if self.hwnd:
@@ -2064,6 +2223,8 @@ class Splash:
                 if not visible:
                     self._covers.sleep()
                     self._painter._player_part("sleep")
+                    if self._painter.cat is not None:
+                        self._painter.cat.vanish()
                     self._wake.wait(0.5)
                     self._wake.clear()
                     last = next_at = clock()

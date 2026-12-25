@@ -3,17 +3,21 @@
 from __future__ import annotations
 
 import argparse
+import json
 import logging
 import os
 import subprocess
 import sys
 import threading
 import time
+from contextlib import contextmanager
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
 
-from . import APP_NAME, __version__, controls, picker, reader, winapi
+from . import APP_NAME, __version__, controls, discgame, picker, reader, spirit, waveout, winapi
 from .autoplay import AutoPlayBlocker
+from .awards import AwardStore
+from .cat import Cat
 from .console import (PS2_SYSTEM, Console, SnapshotStore, DiscInserted, DiscRemoved, ExitRequested, LaunchFromDrive, OpenHome, SessionStore,
                       SwapPorts, CONFIRM_NO)
 from .drives import DriveWatcher, LastDisc
@@ -27,7 +31,7 @@ from .reader import ReaderError
 from .screenshot import GALLERY_HINTS, GRID_COLS, GRID_HINTS, GRID_ROWS, SHOTS_FOLDER, Shots
 from .settings import SettingsStore
 from .stats import StatsStore
-from .splash import Splash
+from .splash import Splash, scaled_wav
 from .tray import TrayWindow
 
 log = logging.getLogger("shadowmoses")
@@ -127,29 +131,125 @@ def main(argv: list[str] | None = None) -> int:
     music = Music(layout.music, None if args.dry_run else layout.system / "music.json",
                   volume=lambda: prefs.settings.volume / 100, sound=layout.theme / "player" / "sound")
 
+    awards = AwardStore(None if args.dry_run else layout.system / "awards.json", on_new=lambda a: splash.award(a))
+
+    def earn(name: str) -> None:
+        """Выдать награду (если её ещё нет). В отдельном потоке: запись файла не должна никого задерживать."""
+        threading.Thread(target=awards.earn, args=(name,), name="award", daemon=True).start()
+
+    def review_awards() -> None:
+        try:
+            awards.review(console_stats.items(), [g.id for g in library.games if any(d.label for d in g.discs)],
+                          shots.count(), time.localtime().tm_hour)
+        except Exception:
+            log.exception("Награды")
+
+    def open_player() -> int | None:
+        result = picker.player(splash, xinput, music)
+        if music.playing:
+            earn("music")
+        return result
+
     def open_menu(title, items, adjust=None, hints=None, triangle=False, cross=False, item_hints=None, covers=None,
-                  start=0, secret=False):
+                  start=0, secret=False, medals=None, notes=None):
         if not splash.hwnd:
             return None
         first = not splash.showing_menu  # звук открытия и музыка — только у первого экрана меню
         if first:
             music.on_menu_open()
+            threading.Thread(target=review_awards, name="awards", daemon=True).start()
         return picker.choose(splash, xinput, title, items, hide=False, adjust=adjust,
                              sound="open" if first else None,
-                             music=lambda: picker.player(splash, xinput, music), busy=lambda: music.playing,
-                             descriptions=console.describe(title, items), hints=hints, triangle=triangle,
-                             cross=cross, item_hints=item_hints, covers=covers, start=start, secret=secret)
+                             music=open_player, busy=lambda: music.playing,
+                             descriptions=notes or console.describe(title, items), hints=hints, triangle=triangle,
+                             cross=cross, item_hints=item_hints, covers=covers, start=start, secret=secret,
+                             medals=medals)
 
-    def watch_intro(name: str) -> int | None:
-        """Тайный список: посмотреть заставку. Музыка плеера на это время — на паузу."""
+    @contextmanager
+    def quiet_player():
+        """Музыка плеера на это время — на паузу."""
         was_playing = music.playing
         if was_playing:
             music.toggle_pause()
         try:
-            return picker.watch(splash, xinput, lambda then: splash.play_intro(then=then, names=(name,)))
+            yield
         finally:
             if was_playing and music.paused:
                 music.toggle_pause()
+
+    def watch_intro(name: str) -> int | None:
+        """Тайный список: посмотреть заставку."""
+        with quiet_player():
+            return picker.watch(splash, xinput, lambda then: splash.play_intro(then=then, names=(name,)))
+
+    @contextmanager
+    def ambience(name: str):
+        """Тихий фон живой страницы: theme/<name>.wav по кругу, если он есть и звуки меню включены.
+        Читает и включает его отдельный поток: страница не ждёт накопитель."""
+        path, left = splash.theme.sound(name), threading.Event()
+
+        def hum() -> None:
+            try:
+                sound = waveout.WaveOut(scaled_wav(path.read_bytes(), splash.volume), loop=True)
+                if not left.is_set() and sound.start():
+                    left.wait()
+                    sound.stop()
+            except Exception:
+                log.exception("Фон %s", name)
+
+        if path is not None and not splash.muted:
+            threading.Thread(target=hum, name="ambience", daemon=True).start()
+        try:
+            yield
+        finally:
+            left.set()
+
+    def about_file() -> dict:
+        """System/about.json — что написать в «Об этой консоли» и как зовут хозяина. Нет или испорчен — пусто."""
+        path = layout.system / "about.json"
+        if not path.is_file():
+            return {}
+        try:
+            raw = json.loads(path.read_text(encoding="utf-8-sig"))
+            return raw if isinstance(raw, dict) else {}
+        except (OSError, ValueError) as e:
+            log.warning("Не прочитать %s: %s", path, e)
+            return {}
+
+    def meet_spirit() -> int | None:
+        """Тайный код в «Статистике»: поговорить с духом консоли."""
+        rows, now, local = console_stats.items(), time.time(), time.localtime()
+        total = sum(row.get("seconds", 0.0) for _id, row in rows)
+        seen = max([row.get("last", 0.0) for _id, row in rows] + [awards.number("spirit_at")])
+        game = library.game(rows[0][0]) if rows else None
+        facts = spirit.Facts(
+            owner=str(about_file().get("owner") or ""), visits=int(awards.number("visits")), total=total,
+            before=awards.number("spirit_total"), away=now - seen if seen else 0.0,
+            favourite=(game.title if game else rows[0][1].get("title", "")) if rows and total >= 60 else "",
+            shots=shots.count(), pads=len(xinput.connected()) if xinput else 0, hour=local.tm_hour,
+            clock=time.strftime("%H:%M", local), knows_game=awards.number("disc_seen") > 0)
+
+        def met() -> None:
+            for name, value in (("visits", facts.visits + 1), ("spirit_total", total), ("spirit_at", now)):
+                awards.set_number(name, value)
+            awards.earn("spirit")
+
+        with quiet_player(), ambience("spirit"):
+            return spirit.talk(splash, xinput, facts, picker.live,
+                               on_met=lambda: threading.Thread(target=met, name="award", daemon=True).start())
+
+    def play_disc_game() -> int | None:
+        """Тайный код в «Бонусе»: мини-игра «Чтение диска»."""
+        def scored(mb: float) -> None:
+            if mb > awards.number("disc"):
+                awards.set_number("disc", mb)
+            for name, enough in (("reader", 100), ("whole", discgame.FULL)):
+                if mb >= enough:
+                    earn(name)
+
+        awards.set_number("disc_seen", 1)
+        with quiet_player(), ambience("discgame"):
+            return discgame.play(splash, xinput, picker.live, awards.number("disc"), on_score=scored)
 
     def game_volume(session, follow: float = 30.0) -> None:
         """Громкость из настроек — звуку идущей игры, в микшере Windows: меняется сразу, даже посреди игры.
@@ -187,22 +287,16 @@ def main(argv: list[str] | None = None) -> int:
 
     def show_about() -> int | None:
         """«Об этой консоли»: строки из System/about.json (если есть) и сведения о самой консоли."""
-        import json
         from .stats import duration
-        lines, title = [], APP_NAME
-        about_file = layout.system / "about.json"
-        if about_file.is_file():
-            try:
-                raw = json.loads(about_file.read_text(encoding="utf-8-sig"))
-                title = raw.get("title") or title
-                lines = [str(x) for x in raw.get("lines", [])]
-            except (OSError, ValueError) as e:
-                log.warning("Не прочитать %s: %s", about_file, e)
+        raw = about_file()
+        title = raw.get("title") or APP_NAME
+        lines = [str(x) for x in raw.get("lines") or []]
         music.rescan()
         lines += [
             f"Программа {APP_NAME} {__version__}",
             f"Игр в библиотеке: {len(library.games)}  · музыка: {len(music.tracks)} {tracks_word(len(music.tracks))}",
             f"Сыграно всего: {duration(console_stats.total())}",
+            "Награды: {} из {}".format(*awards.count()),
         ]
         page = {"kind": "text", "heading": title, "cont": False, "paras": lines, "images": [],
                 "hints": [("назад", "circle")]}
@@ -220,6 +314,7 @@ def main(argv: list[str] | None = None) -> int:
         def run() -> None:
             try:
                 if shots.take(session.game.title) is not None:
+                    earn("shot")
                     if xinput:
                         xinput.vibrate()
                     splash.play("shot")  # затвор фотоаппарата (theme/shot.wav)
@@ -397,6 +492,10 @@ def main(argv: list[str] | None = None) -> int:
         delete_shots=shots.delete_all,
         intros=lambda: splash.theme.intros,
         watch_intro=watch_intro,
+        awards=awards,
+        spirit=meet_spirit,
+        disc_game=play_disc_game,
+        on_event=earn,
         settings=prefs,
         on_settings_changed=settings_changed,
         on_game_started=game_volume,
@@ -558,6 +657,9 @@ def main(argv: list[str] | None = None) -> int:
     apply_menu_sound(splash, prefs.settings)
     splash.set_music(music.now_playing)
     splash.set_covers(console.cover)
+    splash.set_cat(Cat(on_scared=lambda: earn("cat")))
+    if xinput is not None:
+        splash.rumble = xinput.rumble
     status_cache = {"at": 0.0, "value": None}
 
     def status() -> dict:

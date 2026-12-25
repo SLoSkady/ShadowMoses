@@ -34,6 +34,7 @@ class StatsStore:
         self._data: dict[str, dict] = {}
         self._running: str | None = None   # какая игра сейчас считается
         self._since: float | None = None   # с какого момента (None — на паузе)
+        self._row = 0.0                    # сколько идёт эта игра подряд, без пауз
         if path is not None and path.is_file():
             try:
                 raw = json.loads(path.read_text(encoding="utf-8"))
@@ -51,7 +52,7 @@ class StatsStore:
             if launch:
                 entry["launches"] = entry.get("launches", 0) + 1
             entry["last"] = self._clock()
-            self._running, self._since = game_id, self._clock()
+            self._running, self._since, self._row = game_id, self._clock(), 0.0
             self._save()
 
     def pause(self) -> None:
@@ -78,6 +79,8 @@ class StatsStore:
             entry = self._data.get(self._running)
             if entry is not None:
                 entry["seconds"] = entry.get("seconds", 0.0) + max(0.0, now - self._since)
+                self._row += max(0.0, now - self._since)
+                entry["longest"] = max(entry.get("longest", 0.0), self._row)
                 entry["last"] = now
             self._since = now
 

@@ -7,6 +7,7 @@ from __future__ import annotations
 import ctypes
 import logging
 import threading
+from contextlib import contextmanager
 from ctypes import wintypes as wt
 
 log = logging.getLogger(__name__)
@@ -19,6 +20,7 @@ except OSError:  # pragma: no cover — без GDI+ Windows не бывает, �
 SMOOTHING_NONE, SMOOTHING_ANTIALIAS = 3, 4
 WRAP_FLIP = 3
 LINE_JOIN_ROUND = 2
+LINE_CAP_FLAT, LINE_CAP_ROUND = 0, 2
 TEXT_ANTIALIAS_GRIDFIT = 3
 INTERPOLATION_BILINEAR = 3
 INTERPOLATION_NEAREST = 5
@@ -247,6 +249,75 @@ class Graphics:
         finally:
             gdiplus.GdipDeletePen(pen)
 
+    @staticmethod
+    def _pen(color: int, width: float, round_ends: bool):
+        pen = _new(gdiplus.GdipCreatePen1, ctypes.c_uint32(color), ctypes.c_float(width), UNIT_PIXEL)
+        gdiplus.GdipSetPenLineJoin(pen, LINE_JOIN_ROUND)
+        if round_ends:
+            gdiplus.GdipSetPenLineCap197819(pen, LINE_CAP_ROUND, LINE_CAP_ROUND, 0)
+        return pen
+
+    def curve(self, points, color: int, width: float = 1.0, closed: bool = False, tension: float = 0.5) -> None:
+        """Плавная линия через точки — одним вызовом, концы скруглены. tension = 0 — ломаная."""
+        pen = self._pen(color, width, not closed)
+        try:
+            draw = gdiplus.GdipDrawClosedCurve2 if closed else gdiplus.GdipDrawCurve2
+            draw(self.g, pen, (PointF * len(points))(*(PointF(x, y) for x, y in points)), len(points),
+                 ctypes.c_float(tension))
+        finally:
+            gdiplus.GdipDeletePen(pen)
+
+    def blob(self, points, color: int, tension: float = 0.5) -> None:
+        """Залитая фигура с плавным краем через точки."""
+        brush = _new(gdiplus.GdipCreateSolidFill, ctypes.c_uint32(color))
+        try:
+            gdiplus.GdipFillClosedCurve2(self.g, brush, (PointF * len(points))(*(PointF(x, y) for x, y in points)),
+                                         len(points), ctypes.c_float(tension), 0)
+        finally:
+            gdiplus.GdipDeleteBrush(brush)
+
+    def arc(self, color: int, cx: float, cy: float, r: float, start: float, sweep: float, width: float,
+            round_ends: bool = True) -> None:
+        """Дуга окружности: от угла start (градусы, 0 — вправо, дальше по часовой стрелке) длиной sweep."""
+        pen, f = self._pen(color, width, round_ends), ctypes.c_float
+        try:
+            gdiplus.GdipDrawArc(self.g, pen, f(cx - r), f(cy - r), f(2 * r), f(2 * r), f(start), f(sweep))
+        finally:
+            gdiplus.GdipDeletePen(pen)
+
+    def glow(self, color: int, cx: float, cy: float, r: float) -> None:
+        """Мягкое пятно света: в середине цвет color, к краю круга сходит на нет."""
+        f = ctypes.c_float
+        path = _new(gdiplus.GdipCreatePath, 0)
+        try:
+            gdiplus.GdipAddPathEllipse(path, f(cx - r), f(cy - r), f(2 * r), f(2 * r))
+            brush = _new(gdiplus.GdipCreatePathGradientFromPath, path)
+            try:
+                gdiplus.GdipSetPathGradientCenterColor(brush, ctypes.c_uint32(color))
+                edge, count = (ctypes.c_uint32 * 1)(color & 0x00FFFFFF), ctypes.c_int(1)
+                gdiplus.GdipSetPathGradientSurroundColorsWithCount(brush, edge, ctypes.byref(count))
+                gdiplus.GdipSetPathGradientSigmaBlend(brush, f(1.0), f(1.0))
+                gdiplus.GdipFillPath(self.g, brush, path)
+            finally:
+                gdiplus.GdipDeleteBrush(brush)
+        finally:
+            gdiplus.GdipDeletePath(path)
+
+    @contextmanager
+    def at(self, x: float, y: float, kx: float = 1.0, ky: float | None = None, turn: float = 0.0):
+        """Рисовать в своих координатах: начало — в точке (x, y), единица — kx (по высоте ky) точек экрана,
+        всё повёрнуто на turn градусов по часовой стрелке. Можно вкладывать одно в другое."""
+        f, state = ctypes.c_float, ctypes.c_uint(0)
+        gdiplus.GdipSaveGraphics(self.g, ctypes.byref(state))
+        try:
+            gdiplus.GdipTranslateWorldTransform(self.g, f(x), f(y), 0)
+            if turn:
+                gdiplus.GdipRotateWorldTransform(self.g, f(turn), 0)
+            gdiplus.GdipScaleWorldTransform(self.g, f(kx), f(kx if ky is None else ky), 0)
+            yield self
+        finally:
+            gdiplus.GdipRestoreGraphics(self.g, state)
+
     # --- текст --------------------------------------------------------------
 
     def _family(self, names: tuple[str, ...]):
@@ -377,6 +448,24 @@ if gdiplus is not None:
     for _name in ("GdipAddPathBeziers", "GdipAddPathPolygon"):
         getattr(gdiplus, _name).argtypes = [ctypes.c_void_p, ctypes.POINTER(PointF), ctypes.c_int]
     gdiplus.GdipSetPenLineJoin.argtypes = [ctypes.c_void_p, ctypes.c_int]
+    gdiplus.GdipSetPenLineCap197819.argtypes = [ctypes.c_void_p] + [ctypes.c_int] * 3
+    for _name in ("GdipDrawCurve2", "GdipDrawClosedCurve2"):
+        getattr(gdiplus, _name).argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.POINTER(PointF), ctypes.c_int,
+                                            ctypes.c_float]
+    gdiplus.GdipFillClosedCurve2.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.POINTER(PointF), ctypes.c_int,
+                                             ctypes.c_float, ctypes.c_int]
+    gdiplus.GdipDrawArc.argtypes = [ctypes.c_void_p, ctypes.c_void_p] + [ctypes.c_float] * 6
+    gdiplus.GdipAddPathEllipse.argtypes = [ctypes.c_void_p] + [ctypes.c_float] * 4
+    gdiplus.GdipCreatePathGradientFromPath.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p)]
+    gdiplus.GdipSetPathGradientCenterColor.argtypes = [ctypes.c_void_p, ctypes.c_uint32]
+    gdiplus.GdipSetPathGradientSurroundColorsWithCount.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_uint32),
+                                                                   ctypes.POINTER(ctypes.c_int)]
+    gdiplus.GdipSetPathGradientSigmaBlend.argtypes = [ctypes.c_void_p, ctypes.c_float, ctypes.c_float]
+    gdiplus.GdipSaveGraphics.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_uint)]
+    gdiplus.GdipRestoreGraphics.argtypes = [ctypes.c_void_p, ctypes.c_uint]
+    gdiplus.GdipTranslateWorldTransform.argtypes = [ctypes.c_void_p, ctypes.c_float, ctypes.c_float, ctypes.c_int]
+    gdiplus.GdipScaleWorldTransform.argtypes = [ctypes.c_void_p, ctypes.c_float, ctypes.c_float, ctypes.c_int]
+    gdiplus.GdipRotateWorldTransform.argtypes = [ctypes.c_void_p, ctypes.c_float, ctypes.c_int]
     gdiplus.GdipFillEllipse.argtypes = [ctypes.c_void_p, ctypes.c_void_p] + [ctypes.c_float] * 4
     gdiplus.GdipDrawEllipse.argtypes = [ctypes.c_void_p, ctypes.c_void_p] + [ctypes.c_float] * 4
     gdiplus.GdipDrawLine.argtypes = [ctypes.c_void_p, ctypes.c_void_p] + [ctypes.c_float] * 4

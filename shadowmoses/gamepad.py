@@ -83,6 +83,8 @@ class XInput:
         if self._set_state is not None:
             self._set_state.argtypes = [wt.DWORD, ctypes.POINTER(XINPUT_VIBRATION)]
             self._set_state.restype = wt.DWORD
+        self._rumble_pads: list[int] = []
+        self._rumble_at = float("-inf")
         self._battery = getattr(dll, "XInputGetBatteryInformation", None)  # есть только в xinput1_4
         if self._battery is not None:
             self._battery.argtypes = [wt.DWORD, ctypes.c_ubyte, ctypes.POINTER(XINPUT_BATTERY_INFORMATION)]
@@ -148,6 +150,18 @@ class XInput:
                 self._set_state(i, ctypes.byref(XINPUT_VIBRATION(0, 0)))
 
         threading.Thread(target=run, name="vibrate", daemon=True).start()
+
+    def rumble(self, level: float) -> None:
+        """Сила вибрации прямо сейчас, 0…1 (0 — выключить), у всех подключённых геймпадов. Какие подключены,
+        спрашиваем не чаще раза в две секунды: опрос пустых мест небыстрый, а зовут нас десятки раз в секунду."""
+        if self._set_state is None:
+            return
+        now = time.monotonic()
+        if now - self._rumble_at > 2.0:
+            self._rumble_pads, self._rumble_at = self.connected(), now
+        speed = int(max(0.0, min(1.0, level)) * 65535)
+        for i in self._rumble_pads:
+            self._set_state(i, ctypes.byref(XINPUT_VIBRATION(speed, speed)))
 
     def everything(self) -> PadState:
         """Все кнопки и стики сразу. Геймпадов несколько — вместе: неважно, на каком нажали."""

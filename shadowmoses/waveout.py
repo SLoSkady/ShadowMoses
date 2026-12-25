@@ -18,6 +18,7 @@ winmm = ctypes.WinDLL("winmm")
 
 WAVE_MAPPER = 0xFFFFFFFF
 TIME_BYTES = 4
+LOOP = 0x4 | 0x8          # WHDR_BEGINLOOP | WHDR_ENDLOOP: один и тот же кусок по кругу
 
 
 class WAVEFORMATEX(ctypes.Structure):
@@ -45,9 +46,10 @@ winmm.waveOutClose.argtypes = [ctypes.c_void_p]
 
 
 class WaveOut:
-    """Один звук (WAV, 16-битный PCM) на звуковой карте по умолчанию."""
+    """Один звук (WAV, 16-битный PCM) на звуковой карте по умолчанию. loop — играть по кругу, пока не остановят."""
 
-    def __init__(self, data: bytes):
+    def __init__(self, data: bytes, loop: bool = False):
+        self._loop = loop
         with wave.open(io.BytesIO(data)) as w:
             self.rate, self.channels, width = w.getframerate(), w.getnchannels(), w.getsampwidth()
             pcm = w.readframes(w.getnframes())
@@ -69,8 +71,11 @@ class WaveOut:
             log.info("Звук заставки: нет звукового устройства (код %d)", code)
             return False
         size = ctypes.sizeof(WAVEHDR)
-        if winmm.waveOutPrepareHeader(handle, ctypes.byref(self._header), size) != 0 or \
-                winmm.waveOutWrite(handle, ctypes.byref(self._header), size) != 0:
+        ready = winmm.waveOutPrepareHeader(handle, ctypes.byref(self._header), size) == 0
+        if ready and self._loop:
+            self._header.flags |= LOOP
+            self._header.loops = 0xFFFFFFFF
+        if not ready or winmm.waveOutWrite(handle, ctypes.byref(self._header), size) != 0:
             winmm.waveOutReset(handle)
             winmm.waveOutClose(handle)
             return False

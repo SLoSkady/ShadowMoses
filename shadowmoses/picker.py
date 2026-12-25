@@ -249,7 +249,7 @@ def choose(splash, xinput, title: str, items: list[str], timeout: float = 120.0,
            descriptions: list[str] | None = None, hints: list | None = None,
            cursor_pos: Callable[[], tuple[int, int]] = _cursor, triangle: bool = False,
            cross: bool = False, item_hints: list | None = None, covers: list | None = None,
-           start: int = 0, secret: bool = False) -> int | None:
+           start: int = 0, secret: bool = False, medals: list | None = None) -> int | None:
     """Показать меню и дождаться выбора.
 
     Номер пункта; None — «назад» или никто ничего не выбрал; CANCELLED — меню закрыли снаружи.
@@ -262,6 +262,7 @@ def choose(splash, xinput, title: str, items: list[str], timeout: float = 120.0,
     item_hints — свои подсказки кнопок для каждого пункта (меняются вместе с выбором; вместо hints).
     ✕ и △, которых в подсказках пункта нет, на нём ничего не делают.
     covers — чья коробка стоит справа у каждого пункта (Splash.show_menu).
+    medals — награда вместо коробки: у каждого пункта (awards.Award, получена ли) или None.
     start — какой пункт выбран сначала; secret — ждать ещё и код (SecretCode): тогда вернётся SECRET.
     music — что открыть по R2 (плеер); после него меню возвращается. timeout отсчитывается от последнего
     нажатия, и пока busy() (например, играет музыка) меню само не закрывается.
@@ -293,6 +294,8 @@ def choose(splash, xinput, title: str, items: list[str], timeout: float = 120.0,
     hints = hints_for(menu.selected)
     hint = ADJUST_HINT if adjust else HINT
     boxes = {"covers": covers} if covers else {}
+    if medals:
+        boxes["medals"] = medals
     splash.show_menu(title, items, menu.selected, hint, hints, "", False, descriptions, **boxes)
     if sound:
         _play(splash, sound)
@@ -300,11 +303,14 @@ def choose(splash, xinput, title: str, items: list[str], timeout: float = 120.0,
     deadline = clock() + timeout
     saver = hasattr(splash, "screensaver")  # есть заставка простоя — меню само не закрывается
     idle_since, cursor = clock(), cursor_pos() if saver else None
+    idle_for = getattr(splash, "idle_for", None) if not title else None  # по главному меню гуляет кот (cat.py)
     try:
         while clock() < deadline or busy() or saver:
             if _cancel.is_set():
                 log.info("Меню закрыто снаружи")
                 return CANCELLED
+            if idle_for is not None:
+                idle_for(clock() - idle_since)
             if _refresh.is_set():
                 _refresh.clear()
                 source = _refresh_source[0]
@@ -352,8 +358,11 @@ def choose(splash, xinput, title: str, items: list[str], timeout: float = 120.0,
                 sleep(0.04)
                 continue
             if action == "r2" and music is not None:
+                if idle_for is not None:
+                    idle_for(None)
                 if music() == CANCELLED:
                     return CANCELLED
+                idle_since, deadline = clock(), clock() + timeout  # в плеере можно просидеть долго — это не простой
                 splash.show_menu(title, items, menu.selected, hint, hints, "", False, descriptions, **boxes)  # обратно
                 menu.forget(read_controls(xinput, keyboard))
                 continue
@@ -394,6 +403,8 @@ def choose(splash, xinput, title: str, items: list[str], timeout: float = 120.0,
         log.info("Меню закрыто: никто ничего не выбрал")
         return None
     finally:
+        if idle_for is not None:
+            idle_for(None)
         _active.clear()
         _cancel.clear()
         _refresh.clear()
@@ -421,6 +432,36 @@ def watch(splash, xinput, play: Callable[[Callable[[], None]], bool], keyboard: 
             if menu.feed(read_controls(xinput, keyboard)) in ("ok", "back"):
                 return None
             sleep(0.04)
+        return None
+    finally:
+        _active.clear()
+        _cancel.clear()
+
+
+def live(splash, xinput, page: dict, tick: Callable[[str | None, set[str]], bool],
+         keyboard: Callable[[int], bool] = _keyboard, clock: Callable[[], float] = time.monotonic,
+         sleep: Callable[[float], None] = time.sleep, timeout: float = 1800.0) -> int | None:
+    """Живая страница (дух консоли, мини-игра): page["scene"] рисует себя сама, а сюда приходят кнопки.
+    tick(действие, что зажато) зовётся около ста раз в секунду; True — страницу пора закрыть.
+    None — закрыли (или страница сломалась), CANCELLED — меню закрыли снаружи."""
+    menu = Menu(1, read_controls(xinput, keyboard))
+    splash.show_page(page, "")
+    deadline = clock() + timeout
+    _cancel.clear()
+    _active.set()
+    try:
+        while clock() < deadline and not page["scene"].failed:
+            if _cancel.is_set():
+                return CANCELLED
+            held = read_controls(xinput, keyboard)
+            action = menu.feed(held)
+            _press(splash, action)
+            if action is not None:
+                deadline = clock() + timeout
+            if tick(action, held):
+                _play(splash, "back")
+                return None
+            sleep(0.008)
         return None
     finally:
         _active.clear()
