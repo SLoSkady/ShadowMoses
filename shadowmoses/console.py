@@ -97,6 +97,7 @@ HINTS_TOTAL = [("назад", "circle"), ("обнулить всё", "triangle")
 HINTS_GAME = [("назад", "circle"), ("обнулить", "triangle")]
 HINTS_BACK = [("назад", "circle")]
 HINTS_AWARDS = [("назад", "circle"), ("сбросить", "triangle"), ("открыть", "cross")]
+HINTS_AWARDS_LIST = [("назад", "circle"), ("сбросить все", "triangle")]
 AWARDS_TITLE = "Награды"
 AWARDS_HELP = "За что их дают, видно в списке. Некоторые — тайные"
 SHOTS_TITLE = "Снимки экрана"
@@ -487,7 +488,7 @@ class Console:
             CONFIRM_CLOSE: "Открыть снова: RESET или зажать SELECT + START",
             CONFIRM_RESET: "Время и число запусков начнут считаться заново",
             CONFIRM_DELETE_SHOTS: "Все снимки экрана пропадут насовсем",
-            CONFIRM_AWARDS: "Пропадут все награды и рекорд мини-игры",
+            CONFIRM_AWARDS: "Пропадут все награды и рекорды мини-игр. Время в играх останется",
             STATS_TITLE: "Сколько времени сыграно в каждую игру",
             ABOUT_TITLE: "Модель, версия программы и что есть на консоли",
             CONTROLS_TITLE: "Какие кнопки что делают. Там же проверка геймпада",
@@ -660,7 +661,9 @@ class Console:
                 entries.append((game_id, f"{title}  · {duration(entry.get('seconds', 0))}",
                                 f"Запусков: {launches} · последний раз: {last}"))
             texts = [e[1] for e in entries]
-            per_item = [HINTS_SHOTS if shots else HINTS_SHOTS_EMPTY] + [HINTS_AWARDS] * (first_game - 1)
+            per_item = [HINTS_SHOTS if shots else HINTS_SHOTS_EMPTY]
+            if self._awards is not None:
+                per_item.append(HINTS_SHOTS_EMPTY if self._awards.blank else HINTS_AWARDS)
             games = {entry_id: self._library.game(entry_id) for entry_id, _entry in rows}
             covers = [None] * (first_game + 1) + [self._cover_of(games[entry_id]) if games[entry_id] else () for entry_id in games]
             if rows:
@@ -701,12 +704,8 @@ class Console:
                     log.info("Все снимки экрана удалены")
                 continue
             if choice - TRIANGLE < first_game:  # △ на «Наградах» — собирать с начала
-                answer = self._confirm("Сбросить награды?", CONFIRM_AWARDS)
-                if answer == "cancel":
+                if self._reset_awards() == "cancel":
                     return True
-                if answer == "yes":
-                    self._awards.reset()
-                    log.info("Награды сброшены")
                 continue
             if choice - TRIANGLE >= len(entries):
                 continue  # △ на «Пока ничего не сыграно» — нечего обнулять
@@ -721,13 +720,30 @@ class Console:
                 log.info("Статистика обнулена: %s", name)
 
     def _awards_menu(self) -> bool:
-        """«Награды»: какие есть и за что, справа — медаль выбранной. True — меню закрыли снаружи."""
-        rows = self._awards.rows()
-        choice = self._menu(AWARDS_TITLE, [medals.label(award, when) for award, when in rows], hints=HINTS_BACK,
-                            item_hints=[HINTS_BACK] * len(rows), covers=[()] * len(rows),
-                            medals=[(award, when is not None) for award, when in rows],
-                            notes=[medals.note(award, when) for award, when in rows])
-        return choice is not None and choice < 0
+        """«Награды»: какие есть и за что, справа — медаль выбранной; △ — собирать с начала.
+        True — меню закрыли снаружи."""
+        start = 0
+        while True:
+            rows = self._awards.rows()
+            hints = HINTS_BACK if self._awards.blank else HINTS_AWARDS_LIST
+            choice = self._menu(AWARDS_TITLE, [medals.label(award, when) for award, when in rows], hints=hints,
+                                item_hints=[hints] * len(rows), covers=[()] * len(rows), triangle=True, start=start,
+                                medals=[(award, when is not None) for award, when in rows],
+                                notes=[medals.note(award, when) for award, when in rows])
+            if choice is None or choice < TRIANGLE:
+                return choice is not None and choice < 0
+            answer = self._reset_awards()
+            if answer == "cancel":
+                return True
+            start = 0 if answer == "yes" else choice - TRIANGLE  # передумали — рамка там же, где была
+
+    def _reset_awards(self) -> str:
+        """Спросить и начать собирать награды заново. Ответ — как у _confirm."""
+        answer = self._confirm("Сбросить награды?", CONFIRM_AWARDS, ())  # не про игру: коробки рядом нет
+        if answer == "yes":
+            self._awards.reset(self._stats.items(), self._shot_count(None))
+            log.info("Награды сброшены")
+        return answer
 
     def _confirm(self, title: str, yes: str, cover: tuple[str, ...] | None = None) -> str:
         """Подтверждение: «Нет» стоит первым — случайное ✕ ничего не сделает. cover — вопрос про эту игру.

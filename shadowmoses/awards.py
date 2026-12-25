@@ -25,6 +25,7 @@ log = logging.getLogger(__name__)
 BRONZE, SILVER, GOLD, PLATINUM = "bronze", "silver", "gold", "platinum"
 GRADES = {BRONZE: "Бронза", SILVER: "Серебро", GOLD: "Золото", PLATINUM: "Платина"}
 HOUR = 3600.0
+NIGHT = 5  # до этого часа — ночь («Полуночник»)
 
 
 @dataclass(frozen=True)
@@ -81,12 +82,18 @@ class AwardStore:
         self._lock = threading.Lock()
         self.earned: dict[str, float] = {}
         self._numbers: dict[str, float] = {}
+        # что уже было, когда награды сбросили: {"at": когда, "games": {игра: [секунды, запуски]}, "shots": снимков}
+        self._before: dict = {}
         if path is not None and path.is_file():
             try:
                 raw = json.loads(path.read_text(encoding="utf-8"))
                 self.earned = {k: float(v) for k, v in raw.get("earned", {}).items() if k in BY_ID}
                 self._numbers = {str(k): float(v) for k, v in raw.get("numbers", {}).items()}
-            except (OSError, ValueError, TypeError, AttributeError) as e:
+                before = raw.get("before")
+                if before:
+                    self._before = {"at": float(before["at"]), "shots": int(before["shots"]),
+                                    "games": {str(k): [float(s), int(n)] for k, (s, n) in before["games"].items()}}
+            except (OSError, ValueError, TypeError, AttributeError, KeyError) as e:
                 log.warning("Награды: не прочитать %s: %s", path, e)
 
     def earn(self, award_id: str) -> bool:
@@ -108,7 +115,8 @@ class AwardStore:
     def review(self, stats: Iterable[tuple[str, dict]] = (), disc_games: Iterable[str] = (), shots: int = 0,
                hour: int | None = None) -> None:
         """Выдать то, что видно по статистике: зовётся, когда открывают меню."""
-        rows, shelf = dict(stats), set(disc_games)
+        rows, shots = self._since_reset(dict(stats), shots)
+        shelf = set(disc_games)
         total = sum(row.get("seconds", 0.0) for row in rows.values())
         started = {name for name, row in rows.items() if row.get("launches")}
         facts = {
@@ -119,11 +127,46 @@ class AwardStore:
             "long": any(row.get("longest", 0.0) >= 3 * HOUR for row in rows.values()),
             "shelf": bool(shelf) and shelf <= started,
             "shot": shots > 0,
-            "night": hour is not None and 0 <= hour < 5,
+            "night": hour is not None and 0 <= hour < NIGHT and not self._reset_tonight(),
         }
         for name, done in facts.items():
             if done:
                 self.earn(name)
+
+    def _since_reset(self, rows: dict[str, dict], shots: int) -> tuple[dict[str, dict], int]:
+        """Только то, что сделано после сброса: иначе за прежнее награды вернулись бы, едва откроешь меню."""
+        with self._lock:
+            games = self._before.get("games", {})
+            # время игры обнулили, снимки удалили — вычитать больше нечего
+            left = {name: rows.get(name, {}) for name in games}
+            gone = [name for name, row in left.items()
+                    if row.get("seconds", 0.0) < games[name][0] or row.get("launches", 0) < games[name][1]]
+            for name in gone:
+                del games[name]
+            fewer = shots < self._before.get("shots", 0)
+            if fewer:
+                self._before["shots"] = 0
+            if gone or fewer:
+                self._save()
+            fresh = {}
+            for name, row in rows.items():
+                seconds, launches = games.get(name, (0.0, 0))
+                played = row.get("seconds", 0.0) - seconds
+                fresh[name] = {"seconds": played, "launches": row.get("launches", 0) - launches,
+                               "longest": min(row.get("longest", 0.0), played)}
+            return fresh, shots - self._before.get("shots", 0)
+
+    def _reset_tonight(self) -> bool:
+        """Сбросили этой же ночью: за неё «Полуночник» уже был."""
+        if not self._before:
+            return False
+        then, now = time.localtime(self._before["at"]), time.localtime(self._clock())
+        return then.tm_hour < NIGHT and then[:3] == now[:3]
+
+    @property
+    def blank(self) -> bool:
+        """Сбрасывать нечего: ни наград, ни рекордов."""
+        return not self.earned and not self._numbers
 
     def count(self) -> tuple[int, int]:
         return len(self.earned), len(AWARDS)
@@ -139,19 +182,22 @@ class AwardStore:
             self._numbers[name] = value
             self._save()
 
-    def reset(self) -> None:
-        """Всё с начала: и награды, и рекорды мини-игр, и знакомство с духом."""
+    def reset(self, stats: Iterable[tuple[str, dict]] = (), shots: int = 0) -> None:
+        """Всё с начала: и награды, и рекорды мини-игр, и знакомство с духом. stats и shots — сколько сыграно и
+        снято к этому времени: за это награды больше не дают, только за новое."""
         with self._lock:
             self.earned, self._numbers = {}, {}
+            self._before = {"at": self._clock(), "shots": shots, "games": {
+                name: [row.get("seconds", 0.0), row.get("launches", 0)] for name, row in stats}}
             self._save()
 
     def _save(self) -> None:
         if self.path is None:
             return
         temporary = self.path.with_suffix(".new")
+        content = {"earned": self.earned, "numbers": self._numbers, **({"before": self._before} if self._before else {})}
         try:  # сначала рядом, потом на место: если вынуть кабель посреди записи, старый файл останется целым
-            temporary.write_text(json.dumps({"earned": self.earned, "numbers": self._numbers}, ensure_ascii=False,
-                                            indent=2), encoding="utf-8")
+            temporary.write_text(json.dumps(content, ensure_ascii=False, indent=2), encoding="utf-8")
             os.replace(temporary, self.path)
         except OSError as e:
             log.warning("Награды: не сохранить %s: %s", self.path, e)

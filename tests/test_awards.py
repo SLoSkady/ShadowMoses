@@ -1,6 +1,7 @@
 """Награды: выдача, сохранение, список в «Статистике», плашка в меню."""
 import json
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -54,10 +55,54 @@ class StoreTests(unittest.TestCase):
         self.assertEqual(self.store().count()[0], 0)
         self.assertTrue(store.earn("cat"))
 
+    def test_reset_awards_do_not_come_back_by_themselves(self):
+        """Прежние часы, запуски и снимки после сброса не считаются — только новые."""
+        store = self.store()
+        rows = [(str(i), {"seconds": 3 * HOUR, "launches": 2, "longest": 3 * HOUR}) for i in range(5)]
+        store.review(rows, ["0", "1"], 3, None)
+        self.assertEqual(set(store.earned), {"first", "five", "ten", "long", "shelf", "shot"})
+        store.reset(rows, 3)
+        self.assertTrue(store.blank)
+        for again in (store, self.store()):  # и после перезапуска консоли тоже
+            again.review(rows, ["0", "1"], 3, None)
+            self.assertEqual(again.earned, {})
+        more = [(name, {**row, "seconds": row["seconds"] + 120, "launches": 3}) for name, row in rows]
+        again.review(more, ["0", "1"], 4, None)
+        self.assertEqual(set(again.earned), {"first", "five", "shelf", "shot"})
+        long = [(name, {**row, "seconds": row["seconds"] + 3 * HOUR}) for name, row in rows]
+        again.review(long, [], 4, None)
+        self.assertEqual(set(again.earned), {"first", "five", "shelf", "shot", "ten", "long"})
+
+    def test_after_the_reset_the_statistics_may_be_cleared_too(self):
+        store = self.store()
+        store.reset([("a", {"seconds": 0.0, "launches": 1}), ("b", {"seconds": 900.0, "launches": 4})], 5)
+        store.review([], ["a"], 0, None)
+        self.assertEqual(store.earned, {})
+        store = self.store()  # запомнилось, что вычитать больше нечего
+        store.review([("a", {"seconds": 5.0, "launches": 1}), ("b", {"seconds": 1000.0, "launches": 5})], ["a"], 6, None)
+        self.assertEqual(set(store.earned), {"first", "shelf", "shot"})
+
+    def test_night_owl_waits_for_another_night(self):
+        now = [0.0]
+        for at, times in (((1, 35), {0.1: False, 3.0: False, 12.0: False, 24.0: True}), ((23, 50), {0.05: False, 0.5: True})):
+            for later, given in times.items():
+                now[0] = begin = time.mktime((2026, 12, 26, *at, 0, 0, 0, -1))
+                store = AwardStore(None, clock=lambda: now[0])
+                store.earn("night")
+                store.reset()
+                now[0] = begin + later * HOUR
+                store.review(hour=time.localtime(now[0]).tm_hour)
+                self.assertEqual("night" in store.earned, given, (at, later))
+
     def test_broken_or_foreign_file_is_not_a_problem(self):
-        for text in ("{", "[]", "", '{"earned": 5}', '{"earned": {"shot": "вчера"}}'):
+        for text in ("{", "[]", "", '{"earned": 5}', '{"earned": {"shot": "вчера"}}', '{"before": {"at": 5}}',
+                     '{"before": {"at": 5, "shots": 1, "games": {"a": 7}}}', '{"before": [1]}'):
             self.path.write_text(text, encoding="utf-8")
-            self.assertEqual(self.store().count()[0], 0)
+            with self.assertLogs("shadowmoses.awards", "WARNING"):
+                store = self.store()
+            self.assertEqual(store.count()[0], 0)
+            store.review([("a", {"seconds": 5.0, "launches": 1})])
+            self.assertEqual(set(store.earned), {"first"})
         self.path.write_text(json.dumps({"earned": {"shot": 5, "убрали": 7}, "numbers": {"disc": 9}}), encoding="utf-8")
         self.assertEqual(self.store().earned, {"shot": 5.0})
 
@@ -141,12 +186,31 @@ class MenuTests(unittest.TestCase):
         store.earn("cat")
         made, asked = console([TRIANGLE + 1, 0, TRIANGLE + 1, 1, None], store)
         self.assertFalse(made._stats_menu())
-        self.assertEqual(asked[1][0], "Сбросить награды?")
+        self.assertEqual((asked[1][0], asked[1][2]["covers"]), ("Сбросить награды?", [(), ()]))  # коробки игры рядом нет
         self.assertIn("1 из", asked[2][1][1])     # «Нет» — всё на месте
         self.assertIn("0 из", asked[4][1][1])
 
+    def test_reset_right_in_the_list(self):
+        store = AwardStore(None)
+        store.earn("cat")
+        stats = StatsStore(None)
+        stats.start("a", "A")
+        stats.stop()
+        made, asked = console([1, TRIANGLE + 5, 0, TRIANGLE + 5, 1, None, None], store, stats=stats)
+        self.assertFalse(made._stats_menu())
+        self.assertEqual([a[0] for a in asked], ["Статистика", AWARDS_TITLE, "Сбросить награды?", AWARDS_TITLE,
+                                                 "Сбросить награды?", AWARDS_TITLE, "Статистика"])
+        lists = [asked[i][2] for i in (1, 3, 5)]
+        self.assertEqual([a["start"] for a in lists], [0, 5, 0])   # передумали — рамка осталась, где была
+        self.assertEqual(["triangle" in dict(map(reversed, a["item_hints"][7])) for a in lists], [True, True, False])
+        self.assertEqual([sum(got for _a, got in a["medals"]) for a in lists], [1, 1, 0])
+        self.assertIn("0 из", asked[6][1][1])
+        self.assertNotIn("triangle", dict(map(reversed, asked[6][2]["item_hints"][1])))  # сбрасывать больше нечего
+        store.review(stats.items(), ["a"])   # игру запускали до сброса — «С почином» за неё не возвращается
+        self.assertEqual(store.earned, {})
+
     def test_closed_from_outside_anywhere(self):
-        for answers in ([1, CANCELLED_MENU], [TRIANGLE + 1, CANCELLED_MENU], [CANCELLED_MENU]):
+        for answers in ([1, CANCELLED_MENU], [TRIANGLE + 1, CANCELLED_MENU], [1, TRIANGLE + 2, CANCELLED_MENU], [CANCELLED_MENU]):
             made, _asked = console(answers, AwardStore(None))
             self.assertTrue(made._stats_menu())
 

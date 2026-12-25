@@ -62,7 +62,7 @@ put a disc in the tray, and the matching game starts from an SSD in an emulator,
   the intros can be watched from the home menu too, but that list is a secret: it opens with a well-known gamepad code.
   With `intro.beat` next to `intro.wav` the gamepad rumbles along: one byte (0–255) for the motors every 1/60 s.
 - **Awards** ("Statistics" → "Awards"): twenty medals for playing and for finding things. A new one slides in over
-  the menu; they are kept in `System/awards.json`, and △ on the "Awards" row starts them over. The secret ones show
+  the menu; they are kept in `System/awards.json`, and △ there starts them over. The secret ones show
   only a hint.
 - **Small surprises:** the same gamepad code opens something else on two other screens, and a home menu that nobody
   touches for half a minute gets visitors. What exactly is written at the top of `spirit.py`, `discgame.py`, `snake.py`,

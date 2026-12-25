@@ -5,6 +5,7 @@ from shadowmoses.autoplay import (
     ALLOW_AUTOPLAY, E_NOINTERFACE, IID_IQueryCancelAutoPlay, IID_IUnknown, QUERY_INTERFACE, S_FALSE, S_OK,
     GUID, AutoPlayBlocker, _call,
 )
+from tests import console_is_open
 
 
 class AutoPlayBlockerTests(unittest.TestCase):
@@ -41,6 +42,8 @@ class AutoPlayBlockerTests(unittest.TestCase):
         self.assertEqual(_call(ctypes.c_void_p(blocker.this), (3, ALLOW_AUTOPLAY), "E:\\", 0, "X", 0), S_OK)
 
     def test_register_and_revoke(self):
+        if console_is_open():
+            self.skipTest("открыта программа консоли: запрет автозапуска уже за ней")
         self.assertTrue(self.blocker.start())
         self.blocker.stop()
         self.blocker.stop()  # второй раз ничего не ломает

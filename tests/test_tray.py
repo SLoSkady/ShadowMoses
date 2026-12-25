@@ -5,6 +5,7 @@ import unittest
 
 from shadowmoses import winapi
 from shadowmoses.tray import TrayWindow
+from tests import console_is_open
 
 
 class HotkeyTests(unittest.TestCase):
@@ -24,6 +25,8 @@ class HotkeyTests(unittest.TestCase):
 
     def test_real_f23_press_reaches_action(self):
         """Настоящее нажатие F23 (так кнопку RESET «нажимает» плата RP2040) доходит до программы."""
+        if console_is_open():
+            self.skipTest("открыта программа консоли: нажатие досталось бы ей")
         hits = []
         tray = self.make({winapi.VK_F23: lambda: hits.append(1)})
 
