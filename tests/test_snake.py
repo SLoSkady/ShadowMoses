@@ -1,7 +1,9 @@
 """Мини-игра «Змейка»: правила, часовые, честность складов, кнопки."""
+import ctypes
 import random
 import unittest
 from collections import deque
+from unittest import mock
 
 from shadowmoses import gdip, picker, snake, splash
 from shadowmoses.snake import (COLS, DOWN, GRACE, GUARDS_AT, HEAL, HIDE, LEFT, LIVES, NOTICE, OVER, PLAY, READY, RIGHT, ROOMS,
@@ -309,6 +311,48 @@ class SceneTests(unittest.TestCase):
                     for i in range(60):                      # «Снейк? Снейк?! СНЕЕЕЙК!»
                         scene.live(g, width, height, 0.25, 3 + i / 15, 1 / 15, 1.0)
             image.close()
+
+    def test_darkness_under_the_radio_looks_the_same_both_ways(self):
+        """Пока рация проступает, поле темнят сверху, потом рисуют сразу тёмным: на глаз — без скачка."""
+        shots = []
+        for since in (0.5999, 0.7):
+            image = splash.DibImage(640, 360)
+            self.addCleanup(image.close)
+            scene = SnakeScene(Game(7, random.Random(3)))
+            scene.game.start()
+            scene.game.guards = [scene.game._new_guard() for _ in range(2)]
+            for guard in scene.game.guards:
+                guard.age = 9.0
+            scene.game.state, scene.game.since = OVER, since
+            with gdip.Graphics(image.dc) as g:
+                g.clear(gdip.argb(255, 10, 30, 90))
+                scene.live(g, 640, 360, 0.5, 1.0, 0.0, 1.0)
+            splash.gdi32.GdiFlush()
+            shots.append(ctypes.string_at(image.bits, 640 * 360 * 4))
+        self.assertEqual(scene._radio_in(), 1.0)
+        # поле целиком, кроме самой рации посередине: там голос уже шевелит столбики
+        fx, fy, c = scene.place(640, 0.5)
+        rows = [y for y in range(round(fy), round(fy + c * ROWS), 3) if abs(y - fy - c * ROWS / 2) > 80]
+        strips = [b"".join(shot[(y * 640 + round(fx)) * 4:(y * 640 + 620) * 4] for y in rows) for shot in shots]
+        self.assertLessEqual(max(abs(p - q) for p, q in zip(*strips)), 6)
+
+    def test_ready_pictures_are_shared_by_all_openings(self):
+        image = splash.DibImage(320, 180)
+        self.addCleanup(image.close)
+
+        def visit():
+            scene = SnakeScene(Game(0, random.Random(3)))
+            with gdip.Graphics(image.dc) as g:
+                for i in range(40):
+                    scene.live(g, 320, 180, 0.25, i / 30, 1 / 30, 1.0)
+                scene.game.start()
+                scene.live(g, 320, 180, 0.25, 2.0, 1 / 30, 1.0)
+            return dict(SnakeScene._plates), scene._di._halo
+
+        first = visit()
+        self.assertEqual(set(first[0]), {"поле", "поле в темноте", "рация"})
+        with mock.patch.object(gdip.Image, "blank", side_effect=AssertionError("рисует заново")):
+            self.assertEqual(visit(), first)
 
     def test_field_fits_the_screen(self):
         scene = SnakeScene(Game())

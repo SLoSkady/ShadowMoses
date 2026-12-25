@@ -105,10 +105,42 @@ class PageDimTests(unittest.TestCase):
 
     def test_only_book_pages_are_dimmed(self):
         kinds = {kind: self.splash.Screen({"page": {"kind": kind}}, 0).is_dimmed
-                 for kind in ("text", "cover", "numbers", "grid", "photo", "controls")}
+                 for kind in ("text", "cover", "numbers", "grid", "photo", "controls", "scene")}
         self.assertEqual(kinds, {"text": True, "cover": True, "numbers": True, "grid": True,
-                                 "photo": False, "controls": False})
+                                 "photo": False, "controls": False, "scene": False})
+        self.assertTrue(self.splash.Screen({"page": {"kind": "scene"}}, 0).is_alive)
+        self.assertFalse(self.splash.Screen({"page": {"kind": "text"}}, 0).is_alive)
         self.assertFalse(self.screen().is_dimmed)
+
+    def test_live_page_leaves_the_background_as_it_is(self):
+        """Под духом и играми нет ни затемнения, ни тени списка, а в меню тень возвращается плавно."""
+        import ctypes
+
+        class Scene:
+            failed = False
+
+            def live(self, *args):
+                pass
+
+        def left():
+            return ctypes.string_at(self.image.bits + (90 * self.SIZE[0] + 2) * 4, 1)[0]
+
+        menu, page = self.screen(), self.screen("scene")
+        page.state["page"]["scene"] = Scene()
+        self.play([menu], 3)
+        shaded = left()
+        self.assertLess(shaded, 120)
+        page.since = self.now
+        self.assertEqual(self.play([menu, page], 40)[-1], 200)
+        self.assertEqual(left(), 200)
+        again, seen = self.screen(), []
+        again.since = self.now
+        for _ in range(40):
+            self.play([page, again], 1)
+            seen.append(left())
+        self.assertEqual(seen, sorted(seen, reverse=True))
+        self.assertGreater(seen[0], 150)
+        self.assertEqual(seen[-1], shaded)
 
     def test_background_is_steady_while_pages_are_turned(self):
         first = self.screen("text")

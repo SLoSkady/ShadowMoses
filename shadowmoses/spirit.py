@@ -225,6 +225,7 @@ class SpiritScene:
 
     def portrait(self, g, x: float, y: float, k: float, t: float, alpha: float, mood: str = CALM) -> None:
         """Ди отдельно от разговора: он же держит связь по рации в «Змейке» (snake.py)."""
+        self._t = max(self._t, COME + 1)  # он здесь уже давно: ореол готовый, а не рисуется каждый кадр заново
         self._body(g, x, y, k, t, alpha, mood)
 
     def _halo_image(self, r: int) -> gdip.Image:

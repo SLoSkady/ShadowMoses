@@ -790,7 +790,13 @@ class Screen:
     def is_dimmed(self) -> bool:
         """Фон под страницей книжки чуть темнее, чем под меню. У снимка экрана затемнение своё, вместе с ним,
         а «Управление» выглядит как меню."""
-        return self.is_page and self.state["page"].get("kind") not in ("photo", "controls")
+        return self.is_page and not self.is_alive and self.state["page"].get("kind") not in ("photo", "controls")
+
+    @property
+    def is_alive(self) -> bool:
+        """Страница рисует себя сама (дух консоли, мини-игра). Ей дорого время: на широком экране темнить фон —
+        это полкадра, поэтому под ней нет никакой тени, даже той, что под списком меню."""
+        return self.is_page and self.state["page"].get("kind") == "scene"
 
     def close(self) -> None:
         if self.layer is not None:
@@ -814,6 +820,7 @@ class Painter:
         self.chrome_k: float | None = None  # логотип и затемнение: 0 — нет, 1 — видны; None — окно открывается
         self.status_k = 0.0                 # то же для строки состояния (часы, геймпады)
         self.dim_k = 0.0                    # затемнение под страницей книжки: 0 — меню, 1 — страница
+        self.bare_k = 0.0                   # живая страница: 1 — от общего слоя остался один логотип
         self.pressed: tuple[str, float] | None = None  # (значок кнопки, когда нажата) — для вспышки отклика
         self.covers = None  # → covers.Covers: коробка игры справа от списка
         self.player = None  # → player_view.PlayerView: плеер с диском и эквалайзером; None — простая карточка
@@ -896,7 +903,7 @@ class Painter:
     def compose(self, g, width: int, height: int, screens: list[Screen], now: float, dt: float = 1.0) -> None:
         """Слои экранов поверх фона — целиком через GDI+ (для картинок-проверок)."""
         plan = self.plan(screens, now, scale(width, height))
-        g.blit(self.chrome(width, height).gp, 0, 0, self.chrome_alpha(plan))
+        g.blit(self.chrome(width, height, bare=screens[-1].is_alive).gp, 0, 0, self.chrome_alpha(plan))
         dim = min(1.0, sum(alpha for screen, alpha, _dx in plan if screen.is_dimmed))
         if dim > 0.001:
             g.fill_rect(_mul_alpha(PAGE_DIM, dim), 0, 0, width, height)
@@ -919,10 +926,11 @@ class Painter:
         if chrome > 0.001:
             # затемнение страниц — в одном слое с общим: накладывать на широкий экран два слоя целиком долго
             dim = ease(self.dim_k)
-            wide = self.player.wide_k if self.player is not None else 0.0
-            if wide < 0.999:
-                alpha_blend(dc, 0, 0, self.chrome(width, height, dimmed=dim > 0.999), chrome * (1 - wide))
-            if wide > 0.001:  # плеер на весь экран: списка нет, и затемнять под него незачем — только логотип
+            # плеер на весь экран и живая страница: списка нет, и затемнять под него незачем — только логотип
+            bare = max(ease(self.bare_k), self.player.wide_k if self.player is not None else 0.0)
+            if bare < 0.999:
+                alpha_blend(dc, 0, 0, self.chrome(width, height, dimmed=dim > 0.999), chrome * (1 - bare))
+            if bare > 0.001:
                 alpha_blend(dc, 0, 0, self.chrome(width, height, bare=True), chrome)
             if 0.001 < dim <= 0.999:  # страница только открывается или закрывается
                 with gdip.Graphics(dc) as g:
@@ -1177,7 +1185,7 @@ class Painter:
         """Нарисовать неподвижный слой заранее (в потоке, который меняет экран), чтобы переход не дёргался."""
         if screen.is_dimmed:
             self.chrome(width, height, dimmed=True)
-        if screen.state.get("player") and self.player is not None:
+        if screen.is_alive or screen.state.get("player") and self.player is not None:
             self.chrome(width, height, bare=True)
         with screen.lock:
             self._ensure_layer(screen, width, height)
@@ -1248,13 +1256,14 @@ class Painter:
         if newest.state.get("intro"):
             return  # заставка только что кончилась, меню появится в следующем кадре
         target = 1.0 if newest.is_menu or newest.is_page else 0.0
-        dim = 1.0 if newest.is_dimmed else 0.0
+        dim, bare = float(newest.is_dimmed), float(newest.is_alive)
         if self.chrome_k is None:
             self.chrome_k = self.status_k = target  # окно только открывается: оно проявится целиком
-            self.dim_k = dim
+            self.dim_k, self.bare_k = dim, bare
             return
         way = dt / CROSSFADE
         self.dim_k = min(dim, self.dim_k + way) if dim else max(dim, self.dim_k - way)
+        self.bare_k = min(bare, self.bare_k + way) if bare else max(bare, self.bare_k - way)
         step = dt / CHROME_FADE
         self.chrome_k = min(target, self.chrome_k + step) if target else max(target, self.chrome_k - step)
         self.status_k = min(target, self.status_k + step) if target else max(target, self.status_k - step)

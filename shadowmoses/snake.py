@@ -404,6 +404,7 @@ CLOTH, CLOTH_EDGE = (62, 80, 120), (18, 26, 46)
 UNIFORM, HELMET, HELMET_LIGHT, GUN = (122, 58, 56), (232, 116, 88), (255, 190, 160), (26, 30, 40)
 CARD, CARD_DARK, CARD_EDGE, TAPE = (206, 158, 102), (150, 106, 62), (74, 50, 28), (244, 226, 188)
 FLOOR_BACK, LINE = (5, 21, 27), (92, 214, 190)
+SHADE, SHADE_K = (2, 8, 12), 0.66        # темнота на поле, пока говорит рация
 BOARD_X, FIELD_X, FIELD_Y, CELL, MARGIN = 80.0, 392.0, 100.0, 34.0, 48.0
 FREQUENCY = "140.85"
 HINTS_START = [("выйти", "circle"), ("начать", "cross")]
@@ -436,8 +437,8 @@ class SnakeScene:
     """Рисует игру и двигает её: шаг времени — вместе с кадром, поэтому движение ровное."""
 
     failed = False
-    # неподвижная часть поля нарисована один раз и общая для всех открытий: ((клетка в точках, склад), картинка)
-    _plate: tuple[object, gdip.Image | None] = (None, None)
+    # неподвижное нарисовано один раз и общее для всех открытий: поле, оно же в темноте, рация → (для чего, картинка)
+    _plates: dict[str, tuple[object, gdip.Image]] = {}
 
     def __init__(self, game: Game):
         self.game = game
@@ -479,33 +480,55 @@ class SnakeScene:
         shake = self._flash ** 2 * 7 * s
         fx, fy = fx + math.sin(now * 91) * shake, fy + math.cos(now * 78) * shake * 0.7
         a = lambda rgb, k=1.0: argb(round(255 * max(0.0, min(1.0, k * alpha))), *rgb)  # noqa: E731
-        self._field(g, fx, fy, c, s, alpha)
-        self._things(g, fx, fy, c, now, a)
+        radio = self._radio_in()
+        dark = radio >= 1.0       # под рацией темно; рисовать сразу тёмными красками вдвое быстрее, чем темнить сверху
+        below = (lambda rgb, k=1.0: a(_dark(rgb), k)) if dark else a
+        self._field(g, fx, fy, c, s, alpha, dark)
+        self._things(g, fx, fy, c, now, below)
         for guard in game.guards:
-            self._cone(g, fx, fy, c, guard, a)
-        self._snake(g, fx, fy, c, now, dt, a)
+            self._cone(g, fx, fy, c, guard, below)
+        self._snake(g, fx, fy, c, now, dt, below)
         for guard in game.guards:
-            self._guard(g, fx, fy, c, guard, a)
-        self._sweep(g, fx, fy, c, s, now, a)
+            self._guard(g, fx, fy, c, guard, below)
+        self._sweep(g, fx, fy, c, s, now, below)
         self._board(g, width, s, now, a)
-        if game.state != PLAY:
-            self._radio(g, fx, fy, c, s, now, a, alpha)
-        else:
+        if game.state == PLAY:
             self._caption(g, fx, fy, c, s, a, alpha)
+        elif radio > 0:
+            self._radio(g, fx, fy, c, s, now, a, alpha, radio)
+
+    def _radio_in(self) -> float:
+        """Насколько уже проступила рация: 0 — её нет, 1 — видна целиком."""
+        if self.game.state == PLAY:
+            return 0.0
+        return min(1.0, max(0.0, self.game.since - 0.35 if self.game.state == OVER else self._t) / 0.25)
+
+    def _ready(self, name: str, key: tuple, width: int, height: int, paint: Callable) -> gdip.Image:
+        """Готовая картинка; для другого экрана или склада рисуем её заново."""
+        old = self._plates.get(name)
+        if old is None or old[0] != key:
+            image = gdip.Image.blank(width, height)
+            with gdip.Graphics.on_image(image) as g:
+                g.clear(0)
+                paint(g)
+            self._plates[name] = key, image
+            if old is not None:
+                old[1].close()
+        return self._plates[name][1]
 
     # --- поле -------------------------------------------------------------------
 
-    def _field(self, g, fx, fy, c, s, alpha) -> None:
-        key, pad = (round(c, 2), self.game.room), round(14 * s)
-        if self._plate[0] != key:
-            image = gdip.Image.blank(round(c * COLS) + 2 * pad, round(c * ROWS) + 2 * pad)
-            with gdip.Graphics.on_image(image) as pg:
-                pg.clear(0)
-                _floor(pg, pad, c, s, ROOMS[self.game.room])
-            if self._plate[1] is not None:
-                self._plate[1].close()
-            SnakeScene._plate = (key, image)
-        g.blit(self._plate[1], round(fx) - pad, round(fy) - pad, alpha)
+    def _field(self, g, fx, fy, c, s, alpha, dark: bool) -> None:
+        room, pad = self.game.room, round(14 * s)
+
+        def paint(pg) -> None:
+            _floor(pg, pad, c, s, ROOMS[room])
+            if dark:
+                pg.rounded(pad, pad, c * COLS, c * ROWS, 10 * s, fill=argb(round(255 * SHADE_K), *SHADE))
+
+        plate = self._ready("поле в темноте" if dark else "поле", (round(c, 2), round(s, 3), room),
+                            round(c * COLS) + 2 * pad, round(c * ROWS) + 2 * pad, paint)
+        g.blit(plate, round(fx) - pad, round(fy) - pad, alpha)
 
     @staticmethod
     def _sweep(g, fx, fy, c, s, now, a) -> None:
@@ -672,25 +695,23 @@ class SnakeScene:
         g.text(self.note[:int(t * CPS * 1.6) + 1], g.font(LIGHT, 25 * s), a(TEXT, k),
                fx + 44 * s, y - 20 * s, c * COLS - 50 * s, 40 * s)
 
-    def _radio(self, g, fx, fy, c, s, now, a, alpha) -> None:
-        """Рация посреди поля: перед операцией — напутствие, после — известно что."""
-        game, over = self.game, self.game.state == OVER
-        since = game.since if over else self._t
-        k = min(1.0, max(0.0, since - (0.35 if over else 0.0)) / 0.25)
-        if k <= 0:
-            return
+    def _radio(self, g, fx, fy, c, s, now, a, alpha, k: float) -> None:
+        """Рация посреди поля: перед операцией — напутствие, после — известно что. k — насколько проступила."""
+        over = self.game.state == OVER
+        since = self.game.since if over else self._t
         fw, fh = c * COLS, c * ROWS
         faded = lambda rgb, part=1.0: a(rgb, part * k)  # noqa: E731
-        g.rounded(fx, fy, fw, fh, 10 * s, fill=faded((2, 8, 12), 0.66))
-        w, h = min(fw - 24 * s, 640 * s), 306 * s
-        x, y = fx + (fw - w) / 2, fy + (fh - h) / 2
-        g.rounded(x, y, w, h, 12 * s, fill=faded((7, 27, 30), 0.96), outline=faded(LINE, 0.75), width=1.8 * s)
+        if k < 1:                                               # потом темнота — уже в красках самого поля
+            g.rounded(fx, fy, fw, fh, 10 * s, fill=faded(SHADE, SHADE_K))
+        w, h, pad = min(fw - 24 * s, 640 * s), 306 * s, round(4 * s)
+        x, y = round(fx + (fw - w) / 2), round(fy + (fh - h) / 2)
+        panel = self._ready("рация", (round(w), round(s, 3)), round(w) + 2 * pad, round(h) + 2 * pad,
+                            lambda pg: _panel(pg, pad, w, h, s))
+        g.blit(panel, x - pad, y - pad, alpha * k)
         t = since - 0.7
         talk = self._speech(t) if not over else None
         loud = talk is not None and talk[2] or over and t > 0 and (t % 0.85) < 0.55 and t < 2.7
         px, pw, ph = x + 20 * s, 140 * s, 156 * s
-        for left in (px, x + w - 20 * s - pw):
-            g.rounded(left, y + 20 * s, pw, ph, 6 * s, fill=faded((10, 48, 48), 0.9), outline=faded(LINE, 0.6), width=1.6 * s)
         mood = WIDE if over else SLY if len(self.lines) == 2 else HAPPY if self.spoken in (0, len(self.lines)) else WIDE
         self._di.portrait(g, px + pw / 2, y + 100 * s, 0.56 * s, self._t, alpha * k, mood)
         self._who(g, x + w - 20 * s - pw, y + 20 * s, pw, ph, s, now, faded, lost=over)
@@ -759,6 +780,19 @@ class SnakeScene:
             right = min(x + w - 4 * s, left + rng.uniform(8, 80) * s)
             g.line(a(MINT, rng.uniform(0.08, 0.5)), left, top, right, top, rng.uniform(1, 4) * s)
         g.text("НЕТ СВЯЗИ", g.font(SEMILIGHT, 22 * s), a(RED, 0.95), x, y + h / 2 - 20 * s, w, 40 * s, gdip.ALIGN_CENTER)
+
+
+def _dark(rgb: tuple) -> tuple:
+    """Краска, какой она видна сквозь темноту под рацией."""
+    return tuple(round(v * (1 - SHADE_K) + d * SHADE_K) for v, d in zip(rgb, SHADE))
+
+
+def _panel(g, pad: int, w: float, h: float, s: float) -> None:
+    """Рация без лиц и слов: рамка и два окошка."""
+    g.rounded(pad, pad, w, h, 12 * s, fill=argb(245, 7, 27, 30), outline=argb(191, *LINE), width=1.8 * s)
+    for left in (20 * s, w - 160 * s):
+        g.rounded(pad + left, pad + 20 * s, 140 * s, 156 * s, 6 * s, fill=argb(230, 10, 48, 48),
+                  outline=argb(153, *LINE), width=1.6 * s)
 
 
 def _rations(n: int) -> str:
