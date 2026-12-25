@@ -2376,6 +2376,7 @@ class Splash:
             with self._lock:
                 intro, hiding = self._intro, self._intro_hiding
             if intro is not None:
+                self._covers.sleep()  # после заставки коробка игры проявится заново, а не выскочит разом
                 self._intro_frame(intro, hiding, mem, width, height, now, fading_out_at, shown_at)
                 return buffer
             decoder = self._decoder  # фон могут сменить в настройках посреди кадра

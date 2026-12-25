@@ -247,6 +247,22 @@ class SeamTests(Folder):
         self.assertIsNotNone(window._intro_over)  # меню растворится в первых кадрах
         self.assertIn(splash.WM_SPLASH_SHOW, posted)
 
+    def test_game_box_comes_in_anew_after_a_clip(self):
+        window = Splash(self.root)
+        self.addCleanup(window._covers.close)
+        window._size, window._intro = (32, 16), mock.Mock()
+        window._screens = [splash.Screen({"items": [], "intro": True}, 0.0)]
+        box = mock.Mock()
+        window._covers._shown, window._covers._wanted = [box], ("MGS1", 40, 60)  # стояла в меню до заставки
+        with mock.patch.object(window, "_intro_frame") as frame:
+            dc, bitmap, old, _w, _h = window._render_frame(None, splash.clock(), 0.016)
+        splash.gdi32.SelectObject(dc, old)
+        splash.gdi32.DeleteObject(bitmap)
+        splash.gdi32.DeleteDC(dc)
+        frame.assert_called_once()
+        box.close.assert_called_once()
+        self.assertEqual((window._covers._shown, window._covers._wanted), ([], None))
+
 
 class Window:
     """Окно меню без окна: запоминает, что показали."""
