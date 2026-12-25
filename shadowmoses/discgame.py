@@ -200,12 +200,13 @@ class DiscScene:
     """Рисует игру и двигает её: шаг времени — вместе с кадром, поэтому движение ровное."""
 
     failed = False
+    # неподвижная часть диска нарисована один раз и общая для всех открытий игры: (радиус в точках, картинка)
+    _plate: tuple[int, gdip.Image | None] = (0, None)
 
     def __init__(self, game: Game):
         self.game = game
         self.way = 0                       # нажатия ↑/↓ с прошлого кадра
         self._head = float(game.track)     # где лазер нарисован: догоняет дорожку плавно
-        self._plate: tuple[int, gdip.Image | None] = (0, None)
         self._sparks: list[list] = []
         self._shake = 0.0
         self._pop = 0.0                    # цифра подпрыгивает
@@ -245,7 +246,7 @@ class DiscScene:
                 _plate(pg, r, s)
             if self._plate[1] is not None:
                 self._plate[1].close()
-            self._plate = (r, image)
+            DiscScene._plate = (r, image)
         g.blit(self._plate[1], round(cx) - r, round(cy) - r, alpha)
         for i in range(36):  # риски по краю: по ним видно, что диск крутится
             g.arc(a(BLUE, 0.55 if i % 9 == 0 else 0.22), cx, cy, (RADIUS - 6) * s, i * 10 + self.game.spin, 1.1, 7 * s, False)

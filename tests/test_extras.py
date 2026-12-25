@@ -10,7 +10,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
-from shadowmoses import gamepad, gdip, picker, splash, waveout
+from shadowmoses import discgame, gamepad, gdip, picker, spirit, splash, waveout
 from shadowmoses.splash import Painter, Screen, Splash, Theme
 
 
@@ -160,6 +160,22 @@ class SceneInMenuTests(unittest.TestCase):
             medal.reset_mock()
             self.draw([Screen({**state, "selected": 1}, 0.0)])
             medal.assert_not_called()
+
+
+class PictureTests(unittest.TestCase):
+    def test_opening_again_draws_nothing_new(self):
+        """Готовые картинки общие для всех открытий: сколько ни заходи, память не растёт."""
+        gdip.startup()
+        image = splash.DibImage(320, 180)
+        self.addCleanup(image.close)
+        blank, made = gdip.Image.blank, []
+        with mock.patch.object(gdip.Image, "blank", side_effect=lambda w, h: made.append((w, h)) or blank(w, h)), \
+                gdip.Graphics(image.dc) as g:
+            for _ in range(3):
+                for scene in (discgame.DiscScene(discgame.Game()), spirit.SpiritScene()):
+                    for i in range(100):
+                        scene.live(g, 320, 180, 0.25, i / 30, 1 / 30, 1.0)
+        self.assertLessEqual(len(made), 2)
 
 
 class RumbleTests(unittest.TestCase):

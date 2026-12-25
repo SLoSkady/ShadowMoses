@@ -158,6 +158,8 @@ class SpiritScene:
     """Рисует себя сам (Painter зовёт live() каждый кадр); разговор меняет только say(), leave() и energy."""
 
     failed = False
+    # сияние нарисовано один раз и общее для всех встреч: (радиус в точках, картинка)
+    _halo: tuple[int, gdip.Image | None] = (0, None)
 
     def __init__(self, seed: int = 7):
         rng = random.Random(seed)
@@ -171,7 +173,6 @@ class SpiritScene:
         self._full = False
         self._left_at: float | None = None
         self._wrapped: tuple[object, list[tuple[str, float]]] = (None, [])
-        self._halo: tuple[int, gdip.Image | None] = (0, None)
         self._lock = threading.Lock()
 
     # --- разговор -------------------------------------------------------------
@@ -231,15 +232,14 @@ class SpiritScene:
                 g.glow(argb(70, 255, 226, 160), r, r, r * 0.55)
             if self._halo[1] is not None:
                 self._halo[1].close()
-            self._halo = (r, image)
+            SpiritScene._halo = (r, image)
         return self._halo[1]
 
     def _body(self, g, x: float, y: float, k: float, t: float, alpha: float, mood: str) -> None:
         a = lambda rgb, part: argb(round(255 * max(0.0, min(1.0, part * alpha))), *rgb)  # noqa: E731
         r = max(8, round(HALO * k))
-        halo = self._halo_image(r) if self._t > COME or r > HALO * k * 0.98 else None
-        if halo is not None and self._t > COME and self._left_at is None:
-            g.blit(halo, round(x - r), round(y - r), alpha)
+        if self._t > COME and self._left_at is None:
+            g.blit(self._halo_image(r), round(x - r), round(y - r), alpha)
         else:  # растёт или гаснет: размер каждый кадр новый — рисуем на месте
             g.glow(a(GOLD, 0.46), x, y, r)
         rings = [(142, 0.36, 0.30, 0.42, GOLD), (126, -0.5, -0.62, -0.55, MINT), (158, 0.22, 1.18, 0.30, CREAM)]
