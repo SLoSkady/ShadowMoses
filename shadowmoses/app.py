@@ -14,9 +14,10 @@ from contextlib import contextmanager
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
 
-from . import APP_NAME, __version__, controls, discgame, picker, reader, spirit, waveout, winapi
+from . import APP_NAME, __version__, controls, discgame, picker, reader, snake, spirit, waveout, winapi
 from .autoplay import AutoPlayBlocker
-from .awards import AwardStore
+from .awards import BY_ID, AwardStore
+from .box import Box, Guests
 from .cat import Cat
 from .console import (PS2_SYSTEM, Console, SnapshotStore, DiscInserted, DiscRemoved, ExitRequested, LaunchFromDrive, OpenHome, SessionStore,
                       SwapPorts, CONFIRM_NO)
@@ -227,7 +228,7 @@ def main(argv: list[str] | None = None) -> int:
             before=awards.number("spirit_total"), away=now - seen if seen else 0.0,
             favourite=(game.title if game else rows[0][1].get("title", "")) if rows and total >= 60 else "",
             shots=shots.count(), pads=len(xinput.connected()) if xinput else 0, hour=local.tm_hour,
-            clock=time.strftime("%H:%M", local), knows_game=awards.number("disc_seen") > 0)
+            clock=time.strftime("%H:%M", local), knows_games=awards.number("games_seen") > 0)
 
         def met() -> None:
             for name, value in (("visits", facts.visits + 1), ("spirit_total", total), ("spirit_at", now)):
@@ -239,7 +240,7 @@ def main(argv: list[str] | None = None) -> int:
                                on_met=lambda: threading.Thread(target=met, name="award", daemon=True).start())
 
     def play_disc_game() -> int | None:
-        """Тайный код в «Бонусе»: мини-игра «Чтение диска»."""
+        """Тайная игра «Чтение диска»."""
         def scored(mb: float) -> None:
             if mb > awards.number("disc"):
                 awards.set_number("disc", mb)
@@ -247,9 +248,45 @@ def main(argv: list[str] | None = None) -> int:
                 if mb >= enough:
                     earn(name)
 
-        awards.set_number("disc_seen", 1)
         with quiet_player(), ambience("discgame"):
             return discgame.play(splash, xinput, picker.live, awards.number("disc"), on_score=scored)
+
+    def play_snake() -> int | None:
+        """Тайная игра «Змейка»."""
+        def scored(rations: int) -> None:
+            if rations > awards.number("snake"):
+                awards.set_number("snake", rations)
+            for name, enough in (("snake", snake.COBRA), ("bigsnake", snake.BIG)):
+                if rations >= enough:
+                    earn(name)
+
+        with quiet_player(), ambience("snake"):
+            return snake.play(splash, xinput, picker.live, int(awards.number("snake")), on_score=scored)
+
+    def mini_games() -> list[tuple]:
+        """Тайный код в «Бонусе» — список мини-игр: (название, подсказка, (медаль, получена ли), как запустить)."""
+        def prize(*names: str) -> tuple:  # медаль, до которой ещё расти; всё собрано — последняя
+            name = next((n for n in names if n not in awards.earned), names[-1])
+            return BY_ID[name], name in awards.earned
+
+        def record(name: str, unit: str = "") -> str:
+            return f" · рекорд: {int(awards.number(name))}{unit}" if awards.number(name) >= 1 else ""
+
+        if not awards.number("games_seen"):
+            awards.set_number("games_seen", 1)
+        return [(snake.TITLE, "Соберите пайки и не попадитесь часовым" + record("snake"),
+                 prize("snake", "bigsnake"), play_snake),
+                (discgame.TITLE, "Лазер читает диск, а на диске царапины" + record("disc", " МБ"),
+                 prize("reader", "whole"), play_disc_game)]
+
+    def box_spotted() -> None:
+        """Коробку в меню заметили: «!», а награда — чуть погодя, чтобы звуки не перебили друг друга."""
+        def run() -> None:
+            splash.play("alert")
+            time.sleep(1.3)
+            awards.earn("box")
+
+        threading.Thread(target=run, name="box", daemon=True).start()
 
     def game_volume(session, follow: float = 30.0) -> None:
         """Громкость из настроек — звуку идущей игры, в микшере Windows: меняется сразу, даже посреди игры.
@@ -494,7 +531,7 @@ def main(argv: list[str] | None = None) -> int:
         watch_intro=watch_intro,
         awards=awards,
         spirit=meet_spirit,
-        disc_game=play_disc_game,
+        mini_games=mini_games,
         on_event=earn,
         settings=prefs,
         on_settings_changed=settings_changed,
@@ -657,7 +694,7 @@ def main(argv: list[str] | None = None) -> int:
     apply_menu_sound(splash, prefs.settings)
     splash.set_music(music.now_playing)
     splash.set_covers(console.cover)
-    splash.set_cat(Cat(on_scared=lambda: earn("cat")))
+    splash.set_cat(Guests(Box(on_spotted=box_spotted), Cat(on_scared=lambda: earn("cat"))))
     if xinput is not None:
         splash.rumble = xinput.rumble
     status_cache = {"at": 0.0, "value": None}

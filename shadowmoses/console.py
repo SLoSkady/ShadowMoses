@@ -106,6 +106,8 @@ TRIANGLE = 1000  # как picker.TRIANGLE: в статистике нажали 
 SECRET = 5000    # как picker.SECRET: в главном меню набрали код
 INTROS_TITLE = "Заставки"
 INTROS_HINTS = [("назад", "circle"), ("смотреть", "cross")]
+GAMES_TITLE = "Тайные игры"
+GAMES_HINTS = [("назад", "circle"), ("играть", "cross")]
 INTRO_USUAL = "Обычная"
 GAME_RESUME, GAME_EXIT = "resume", "exit"
 CONFIRM_NO = "Нет, вернуться"
@@ -279,7 +281,7 @@ class Console:
         watch_intro: Callable[[str], int | None] = lambda name: None,
         awards: "medals.AwardStore | None" = None,
         spirit: Callable[[], int | None] | None = None,
-        disc_game: Callable[[], int | None] | None = None,
+        mini_games: Callable[[], list[tuple]] | None = None,
         on_event: Callable[[str], None] = lambda name: None,
     ):
         self._library = library
@@ -312,7 +314,8 @@ class Console:
         self._watch_intro = watch_intro  # показать заставку с таким именем: None — дальше меню, CANCELLED — закрыли
         self._awards = awards  # награды: строка в «Статистике» (None — строки нет)
         self._spirit = spirit  # дух консоли: тайный код в «Статистике»; None — назад, CANCELLED — меню закрыли
-        self._disc_game = disc_game  # мини-игра: тайный код в «Бонусе»; None — назад, CANCELLED — меню закрыли
+        # мини-игры: тайный код в «Бонусе» → [(название, подсказка, (медаль, получена ли), как запустить)]
+        self._mini_games = mini_games
         self._on_event = on_event  # за это бывают награды: "code", "swap", "disc2"
         self._launched: tuple[int, float] = (0, 0.0)  # id последней запущенной сессии и когда она запустилась
         self._controls = controls  # страницы «Управление» (None — пункта нет): None — назад, CANCELLED — меню закрыли
@@ -762,7 +765,7 @@ class Console:
     def _bonus_menu(self, title: str = "Бонус", entries: list | None = None) -> bool:
         """Раздел «Бонус» (и папки внутри него). True — меню больше не нужно (игра запущена или меню
         закрыли), False — «назад» на уровень выше."""
-        secret = {"secret": True} if entries is None and self._disc_game is not None else {}  # тайный код — мини-игра
+        secret = {"secret": True} if entries is None and self._mini_games is not None else {}  # тайный код — мини-игры
         entries = list(self._library.bonus if entries is None else entries)
         while True:
             covers = [self._cover_of(e) if isinstance(e, Game) and e.platform != "doc" else None for e in entries]
@@ -772,7 +775,7 @@ class Console:
             finally:
                 self._extra_desc = {}
             if pick == SECRET:
-                if self._disc_game() == CANCELLED_MENU:
+                if self._games_menu():
                     return True
                 continue
             if pick is None or not entries:
@@ -795,6 +798,18 @@ class Console:
             if disc is not False:
                 self._play(entry, disc)
             return True
+
+    def _games_menu(self) -> bool:
+        """Тайный список мини-игр (код в «Бонусе»); справа — медаль, которую даёт игра. True — меню закрыли снаружи."""
+        choice = 0
+        while True:
+            titles, notes, prizes, runs = zip(*self._mini_games())
+            choice = self._menu(GAMES_TITLE, list(titles), hints=GAMES_HINTS, start=choice, covers=[()] * len(titles),
+                                medals=list(prizes), notes=list(notes))
+            if choice is None:
+                return False
+            if choice < 0 or runs[choice]() == CANCELLED_MENU:
+                return True
 
     def _pick_disc(self, game: Game) -> Disc | None | bool:
         """Игра из «Бонуса» на нескольких дисках: спросить, какой запустить.

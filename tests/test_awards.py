@@ -7,7 +7,7 @@ from unittest import mock
 
 from shadowmoses import awards, gdip, splash
 from shadowmoses.awards import AWARDS, BY_ID, AwardStore
-from shadowmoses.console import AWARDS_TITLE, CANCELLED_MENU, SECRET, TRIANGLE, Console, OpenHome
+from shadowmoses.console import AWARDS_TITLE, CANCELLED_MENU, GAMES_TITLE, SECRET, TRIANGLE, Console, OpenHome
 from shadowmoses.library import Library
 from shadowmoses.stats import StatsStore
 
@@ -108,7 +108,7 @@ class LongestTests(unittest.TestCase):
         self.assertEqual(round(stats.items()[0][1]["longest"]), 400)
 
 
-def console(answers, store=None, spirit=None, disc_game=None, events=None, **more):
+def console(answers, store=None, spirit=None, mini_games=None, events=None, **more):
     library = Library.from_dict({"games": [
         {"id": "a", "title": "A", "platform": "ps2", "discs": [{"label": "A", "image": "a.iso"}]}], "bonus": ["a"]}, Path("X:/"))
     asked, answers = [], iter(answers)
@@ -117,7 +117,7 @@ def console(answers, store=None, spirit=None, disc_game=None, events=None, **mor
         asked.append((title, list(items), extra))
         return next(answers)
 
-    made = Console(library, None, menu=menu, awards=store, spirit=spirit, disc_game=disc_game,
+    made = Console(library, None, menu=menu, awards=store, spirit=spirit, mini_games=mini_games,
                    on_event=(events if events is not None else []).append, **{"stats": StatsStore(None), **more})
     return made, asked
 
@@ -130,7 +130,7 @@ class MenuTests(unittest.TestCase):
         self.assertFalse(made._stats_menu())
         self.assertEqual(asked[0][1][:3], ["Снимки экрана", f"{AWARDS_TITLE}  · 1 из {len(AWARDS)}", "Пока ничего не сыграно"])
         title, items, extra = asked[1]
-        self.assertEqual((title, len(items), items.count("? ? ?")), (AWARDS_TITLE, len(AWARDS), 4))
+        self.assertEqual((title, len(items), items.count("? ? ?")), (AWARDS_TITLE, len(AWARDS), 7))
         self.assertEqual([len(extra[k]) for k in ("covers", "medals", "notes", "item_hints")], [len(AWARDS)] * 4)
         self.assertEqual([a.id for a, got in extra["medals"] if got], ["cat"])
         for name in ("covers", "item_hints"):  # у каждой строки «Статистики» — своя коробка и свои подсказки
@@ -159,17 +159,24 @@ class MenuTests(unittest.TestCase):
         self.assertEqual([a[0] for a in asked], ["Статистика", "Статистика", "Обнулить «A»?", "Статистика"])
         self.assertEqual(stats.items(), [])
 
-    def test_code_calls_the_spirit_and_the_game(self):
+    def test_code_calls_the_spirit_and_the_games(self):
         called, events = [], []
+        games = lambda: [(name, "", (BY_ID["snake"], False), lambda name=name: called.append(name)) for name in "аб"]  # noqa: E731
         made, asked = console([SECRET, None], spirit=lambda: called.append("spirit"))
         self.assertFalse(made._stats_menu())
         self.assertTrue(asked[0][2]["secret"])
-        made, asked = console([SECRET, None], disc_game=lambda: called.append("game"))
+        made, asked = console([SECRET, 1, 0, None, None], mini_games=games)
         self.assertFalse(made._bonus_menu())
         self.assertTrue(asked[0][2]["secret"])
-        self.assertEqual(called, ["spirit", "game"])
-        for what, run in (("spirit", "_stats_menu"), ("disc_game", "_bonus_menu")):  # RESET посреди разговора или игры
-            made, _asked = console([SECRET], **{what: lambda: CANCELLED_MENU})
+        self.assertEqual([a[0] for a in asked], ["Бонус", GAMES_TITLE, GAMES_TITLE, GAMES_TITLE, "Бонус"])
+        self.assertEqual([a[2]["start"] for a in asked[1:4]], [0, 1, 0])   # после игры рамка — на ней же
+        self.assertEqual(called, ["spirit", "б", "а"])
+        made, _asked = console([SECRET, CANCELLED_MENU], mini_games=games)  # RESET в списке игр
+        self.assertTrue(made._bonus_menu())
+        broken_off = [("а", "", (BY_ID["snake"], False), lambda: CANCELLED_MENU)]
+        for what, run, answers, value in (("spirit", "_stats_menu", [SECRET], lambda: CANCELLED_MENU),
+                                          ("mini_games", "_bonus_menu", [SECRET, 0], lambda: broken_off)):  # RESET посреди них
+            made, _asked = console(answers, **{what: value})
             self.assertTrue(getattr(made, run)())
             made, asked = console([None])  # без них код ничего не открывает
             self.assertFalse(getattr(made, run)())

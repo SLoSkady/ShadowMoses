@@ -66,7 +66,7 @@ class Facts:
     pads: int = 0
     hour: int = 15
     clock: str = ""
-    knows_game: bool = False   # мини-игру в «Бонусе» уже нашли
+    knows_games: bool = False  # тайные игры в «Бонусе» уже нашли
 
 
 def plural(n: int, one: str, few: str, many: str) -> str:
@@ -101,8 +101,8 @@ def _first(f: Facts) -> list[Line]:
                 Line("Чувствуете? Это я!", HAPPY, SHAKE)]
     else:
         out.append(Line("Рук у меня нет, а геймпада я не вижу. Поздороваемся в другой раз.", SLY))
-    if not f.knows_game:
-        out.append(Line("А в «Бонусе» тот же код открывает мою любимую игру. Только никому!", SLY))
+    if not f.knows_games:
+        out.append(Line("А в «Бонусе» тот же код открывает мои любимые игры. Только никому!", SLY))
     out.append(Line("Заходите ещё. Дорогу вы теперь знаете.", HAPPY))
     return out
 
@@ -222,6 +222,10 @@ class SpiritScene:
             g.glow(argb(round(230 * flash * alpha), 255, 250, 230), x, y, 150 * s * (0.4 + flash))
         fade = alpha if self._left_at is None else alpha * max(0.0, 1 - (t - self._left_at) / 0.3)
         self._words(g, width, s, line, shown, fade)
+
+    def portrait(self, g, x: float, y: float, k: float, t: float, alpha: float, mood: str = CALM) -> None:
+        """Ди отдельно от разговора: он же держит связь по рации в «Змейке» (snake.py)."""
+        self._body(g, x, y, k, t, alpha, mood)
 
     def _halo_image(self, r: int) -> gdip.Image:
         if self._halo[0] != r:

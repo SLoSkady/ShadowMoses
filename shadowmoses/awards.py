@@ -1,6 +1,6 @@
 """Награды: за что даются, какие уже получены и как выглядят медали.
 
-Полученные лежат в файле System/awards.json; там же рекорд мини-игры и сколько раз заходили к духу консоли.
+Полученные лежат в файле System/awards.json; там же рекорды мини-игр и сколько раз заходили к духу консоли.
 Новая награда всплывает в меню (Splash.award), список — в «Статистике». Тайные до получения показывают только намёк.
 Медали рисуем сами: шестиугольник с гранями цвета награды и знак в середине.
 """
@@ -51,14 +51,20 @@ AWARDS = (
     Award("hundred", "Сотня", "Сыграть сто часов", GOLD, "hundred"),
     Award("code", "Дочитали до конца", "Набрать тайный код в главном меню", BRONZE, "key",
           hint="код — на карточке в коробке консоли"),
-    Award("cat", "Кис-кис", "Спугнуть кота, который гуляет по меню", BRONZE, "paw",
+    Award("box", "Просто коробка", "Заметить коробку, которая крадётся по меню", BRONZE, "box",
           hint="не трогайте главное меню полминуты"),
+    Award("cat", "Кис-кис", "Спугнуть кота, который гуляет по меню", BRONZE, "paw",
+          hint="за первым гостем в меню придёт второй"),
     Award("spirit", "Очень приятно", "Познакомиться с духом консоли", SILVER, "eyes",
           hint="тот же код, но в «Статистике»"),
     Award("reader", "Луч света", "Прочитать 100 МБ в игре «Чтение диска»", SILVER, "beam",
           hint="тот же код, но в «Бонусе»"),
     Award("whole", "От корки до корки", "Прочитать весь диск, 700 МБ", GOLD, "disc",
           hint="дочитать диск до конца"),
+    Award("snake", "Позывной «Кобра»", "Собрать 20 пайков в игре «Змейка»", SILVER, "snake",
+          hint="там же, где «Чтение диска», есть вторая игра"),
+    Award("bigsnake", "Большой змей", "Собрать 50 пайков за одну игру", GOLD, "crown",
+          hint="для тех, кого не видят часовые"),
     Award("all", "Полный комплект", "Получить все остальные награды", PLATINUM, "star"),
 )
 BY_ID = {a.id: a for a in AWARDS}
@@ -134,7 +140,7 @@ class AwardStore:
             self._save()
 
     def reset(self) -> None:
-        """Всё с начала: и награды, и рекорд мини-игры, и знакомство с духом."""
+        """Всё с начала: и награды, и рекорды мини-игр, и знакомство с духом."""
         with self._lock:
             self.earned, self._numbers = {}, {}
             self._save()
@@ -324,6 +330,28 @@ def _disc(g, c, back):
             g.arc(back, 0, 0, r, start, 45, 3.5)
 
 
+def _box(g, c, back):
+    g.polygon([(-38, -12), (38, -12), (29, -28), (-29, -28)], fill=c)
+    g.rounded(-38, -8, 76, 40, 3, fill=c)
+    g.rounded(-18, 2, 36, 13, 6, fill=back)
+    for x in (-8, 8):
+        g.ellipse(c, x, 8.5, 3.6)
+
+
+def _snake(g, c, back):
+    g.curve([(-36, 28), (-12, 32), (4, 20), (-8, 6), (-24, -4), (-14, -20), (8, -22), (22, -16)], c, 13)
+    g.ellipse(c, 24, -16, 11)
+    g.ellipse(back, 27, -19, 3)
+    g.line(c, 34, -14, 44, -12, 3)
+
+
+def _crown(g, c, back):
+    g.polygon([(-34, 20), (-38, -20), (-18, -2), (0, -30), (18, -2), (38, -20), (34, 20)], fill=c, outline=c, width=5)
+    g.line(c, -34, 33, 34, 33, 7)
+    for x in (-18, 0, 18):
+        g.ellipse(back, x, 11, 4)
+
+
 def _star(g, c, _back):
     points = []
     for i in range(10):
@@ -338,4 +366,5 @@ def _question(g, c, _back):
 
 ICONS = {"play": _play, "note": _note, "camera": _camera, "five": _five, "moon": _moon, "swap": _swap, "discs": _discs,
          "clock": _clock, "hourglass": _hourglass, "shelf": _shelf, "hundred": _hundred, "key": _key, "paw": _paw,
-         "eyes": _eyes, "beam": _beam, "disc": _disc, "star": _star, "question": _question}
+         "eyes": _eyes, "beam": _beam, "disc": _disc, "box": _box, "snake": _snake, "crown": _crown, "star": _star,
+         "question": _question}

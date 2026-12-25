@@ -59,6 +59,10 @@ class Cat:
     def visible(self) -> bool:
         return self.state != AWAY or bool(self._prints)
 
+    def wait(self, seconds: float) -> None:
+        """Не выходить ещё хотя бы столько секунд."""
+        self._rest = max(self._rest, seconds)
+
     def _go(self, state: str) -> None:
         self.state, self.time = state, 0.0
 

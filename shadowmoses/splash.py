@@ -10,7 +10,8 @@
   covers/ — коробки игр, которые стоят справа от списка (covers.py),
   player/ — плеер: коробки альбомов, диски и разобранный звук для эквалайзера (player_view.py),
   open.wav / move.wav / ok.wav / back.wav — звуки меню, award.wav — новая награда, spirit*.wav, bit, gold, crack,
-  level, stop и discgame.wav — голоса пасхалок (чего нет, вместо того — похожий звук меню, см. SOUND_FALLBACK),
+  level, stop, discgame, alert, codec, eat, cardboard, static и snake.wav — голоса пасхалок (чего нет, вместо того —
+  похожий звук меню, см. SOUND_FALLBACK),
   intro.beat рядом с intro.wav — вибрация геймпада в такт заставке (BEAT_RATE байт в секунду). Ничего из этого
   не обязательно: без кадров фон — просто синий градиент, без звуков — тишина.
 
@@ -125,7 +126,8 @@ SEMILIGHT = ("Bahnschrift SemiLight SemiCondensed", "Bahnschrift", "Segoe UI Sem
 
 INSERT_DISC = "Вставьте диск, чтобы начать игру"
 SOUND_FALLBACK = {"shot": "ok", "secret": "ok", "award": "ok", "gold": "ok", "level": "open", "crack": "back",
-                  "stop": "back", "bit": "move", **{f"spirit{i}": "move" for i in range(1, 6)}}
+                  "stop": "back", "bit": "move", "alert": "ok", "codec": "open", "eat": "move", "cardboard": "move",
+                  "static": "back", **{f"spirit{i}": "move" for i in range(1, 6)}}
 UI_SOUND_GAIN = 0.5  # звуки меню и снимка — вдвое тише громкости игр (на полной они резали слух)
 SOUND_GAIN = {"back": 0.55}  # «назад» — низкий долгий звон, на одной громкости с остальными он громче  # нет своего звука в теме (shot.wav) — играет этот"
 PLAY_PREFIX = "Играть: "  # пункт главного меню, когда диск уже в приводе — тогда «Вставьте диск» не пишем
@@ -818,7 +820,7 @@ class Painter:
         self.pad = None     # → gamepad.PadState: что нажато сейчас — для страницы «Управление»
         self._pad_picture = controls.PadPicture()
         self._covers: dict[tuple, object] = {}
-        self.cat = None                # → cat.Cat: гуляет по главному меню, когда его долго не трогают
+        self.cat = None                # → cat.Cat или box.Guests: гуляет по главному меню, когда его долго не трогают
         self.awards: deque = deque()   # награды, которые ещё не показали (awards.Award)
         self.on_award = lambda: None   # плашка награды выехала — звук
         self._award_now: tuple | None = None
@@ -1299,7 +1301,8 @@ class Painter:
 
     def _buttons(self, g, width, height, s, hints) -> None:
         """Подсказки кнопок справа внизу: [(слово, значок)], справа налево. Значки рисуем сами —
-        не во всех шрифтах они есть: cross ✕, circle ○, triangle △, square □, lr ‹ ›, ud ︿ ﹀, r2 «R2»."""
+        не во всех шрифтах они есть: cross ✕, circle ○, triangle △, square □, lr ‹ ›, ud ︿ ﹀, dpad — крестовина,
+        r2 «R2»."""
         font = g.font(LIGHT, 26 * s)
         y = height - 65 * s
         x = width - 80 * s
@@ -1331,6 +1334,12 @@ class Painter:
                     tip = y + sy * icon * 1.35
                     g.line(HINT_COLOR, cx - icon * 0.8, tip - sy * icon * 0.7, cx, tip, pen)
                     g.line(HINT_COLOR, cx, tip, cx + icon * 0.8, tip - sy * icon * 0.7, pen)
+            elif kind == "dpad":
+                far, arm = icon * 1.1, icon * 0.4
+                g.polygon([(cx + px, y + py) for px, py in (
+                    (-arm, -far), (arm, -far), (arm, -arm), (far, -arm), (far, arm), (arm, arm),
+                    (arm, far), (-arm, far), (-arm, arm), (-far, arm), (-far, -arm), (-arm, -arm))],
+                    outline=HINT_COLOR, width=pen)
             elif kind in PILLS:  # кнопки-«таблетки» с подписью: R2, L1 R1
                 label, bw = PILLS[kind]
                 bw *= s
@@ -1994,7 +2003,7 @@ class Splash:
                 self.rumble(0.0)
 
     def set_cat(self, cat) -> None:
-        """Кот (cat.Cat), который выходит погулять по главному меню."""
+        """Кто выходит погулять по главному меню, когда его не трогают: кот (cat.Cat) или гости по очереди (box.Guests)."""
         self._painter.cat = cat
 
     def idle_for(self, seconds: float | None) -> None:
