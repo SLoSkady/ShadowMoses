@@ -180,6 +180,15 @@ class PlayTests(unittest.TestCase):
 
         self.assertEqual(self.play(script)[1], [33.0])
 
+    def test_reset_in_the_middle_keeps_the_score_too(self):
+        def script(scene, tick, _now):
+            tick("ok", set())
+            scene.game.score = 21.0
+            tick(None, set())
+            return -1
+
+        self.assertEqual(self.play(script)[1], [21.0])
+
     def test_every_event_has_a_sound(self):
         for event in ("data", "gold", "polish", "hit", "level", "over", "win"):
             name = discgame.SOUNDS[event]

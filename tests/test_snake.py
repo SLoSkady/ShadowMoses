@@ -346,7 +346,8 @@ class PlayTests(unittest.TestCase):
 
         def live(_splash, _xinput, page, tick):
             self.assertIs(page["scene"], scene)
-            return steps(scene, tick)
+            result = steps(scene, tick)
+            return None if result is True else result     # как настоящая picker.live: tick сказал «всё» — это None
 
         result = snake.play(show, pad, live, best, scores.append, scene)
         return result, show, pad, scores
@@ -374,7 +375,7 @@ class PlayTests(unittest.TestCase):
             return tick("back", {"back"})
 
         result, show, pad, scores = self.play(steps)
-        self.assertTrue(result)
+        self.assertIsNone(result)
         self.assertEqual(show.sounds, ["codec", "spirit3", "eat", "alert", "static"])
         self.assertEqual(show.pages, [snake.HINTS_PLAY, snake.HINTS_AGAIN, snake.HINTS_PLAY])
         self.assertEqual((scores, len(pad.felt)), ([4], 2))    # вторую попытку бросили без пайков
@@ -386,6 +387,17 @@ class PlayTests(unittest.TestCase):
             return tick("back", {"back"})
 
         self.assertEqual(self.play(steps, best=5)[3], [9])
+
+    def test_reset_midway_keeps_the_record_too(self):
+        def steps(scene, tick, score=9):
+            tick("ok", {"ok"})
+            scene.game.score = score
+            tick(None, set())
+            return picker.CANCELLED
+
+        result, _show, _pad, scores = self.play(steps, best=5)
+        self.assertEqual((result, scores), (picker.CANCELLED, [9]))
+        self.assertEqual(self.play(lambda scene, tick: steps(scene, tick, 0))[3], [])   # ничего не собрали — и записывать нечего
 
     def test_new_record_and_milestones_are_announced_once(self):
         def steps(scene, tick):

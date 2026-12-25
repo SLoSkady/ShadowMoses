@@ -474,4 +474,7 @@ def play(splash, xinput, live, best: float = 0.0, on_score: Callable[[float], No
         return False
 
     log.info("Мини-игра «%s», рекорд %d МБ", TITLE, best)
-    return live(splash, xinput, page, tick)
+    result = live(splash, xinput, page, tick)
+    if result is not None and game.state == PLAY:  # RESET или диск посреди игры — рекорд тоже засчитан
+        on_score(game.score)
+    return result
