@@ -25,12 +25,26 @@ class SettingsTests(unittest.TestCase):
         step(s, 0, 1)
         step(s, 0, 1)
         step(s, 0, 1)
-        step(s, 2, -1)
+        step(s, 4, -1)
         self.assertEqual(s.screen, "stretch")  # 4:3 ← по кругу  # остальное по кругу и стрелками
-        step(s, 2, 1)
-        step(s, 1, 1)
+        step(s, 4, 1)
+        step(s, 1, -1)
         self.assertFalse(s.menu_sounds)
-        self.assertEqual(menu_items(s)[:2], ["Громкость:  ‹ 100% ›", "Звуки меню:  ‹ выкл ›"])
+        step(s, 2, 1)
+        self.assertEqual(menu_items(s)[:3], ["Громкость:  ‹ 100% ›", "Звуки меню:  ‹ выкл ›", "Фон меню:  ‹ кубики ›"])
+
+    def test_only_what_the_theme_has_is_offered(self):
+        s = Settings(menu_sounds="hall")
+        hidden = {("backdrop", "city"), ("menu_sounds", "hall")}
+        self.assertEqual([row.split(":")[0] for row in menu_items(s, hidden)],
+                         ["Громкость", "Звуки меню", "Заставка при включении", "Экран", "Разрешение"])
+        self.assertIn("как на PS2", menu_items(s, hidden)[1])  # сохранён звук с эхом, а его здесь нет — играет обычный
+        step(s, 1, 1, hidden)
+        self.assertIs(s.menu_sounds, False)
+        step(s, 1, 1, hidden)
+        self.assertIs(s.menu_sounds, True)
+        step(s, 2, 0, hidden)
+        self.assertEqual((s.intro, s.backdrop), (False, "city"))  # строки «Фон меню» нет — номера сдвинулись
 
     def test_store_round_trip_and_bad_values(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -38,9 +52,11 @@ class SettingsTests(unittest.TestCase):
             store = SettingsStore(path)
             store.settings.screen = "stretch"
             store.settings.resolution = "1440"
+            store.settings.menu_sounds, store.settings.backdrop = "hall", "cubes"
             store.save()
-            self.assertEqual(SettingsStore(path).settings, Settings(screen="stretch", resolution="1440"))
-            path.write_text('{"volume": 33, "screen": "wide"}', encoding="utf-8")
+            self.assertEqual(SettingsStore(path).settings,
+                             Settings(screen="stretch", resolution="1440", menu_sounds="hall", backdrop="cubes"))
+            path.write_text('{"volume": 33, "screen": "wide", "backdrop": "sea", "menu_sounds": "x"}', encoding="utf-8")
             self.assertEqual(SettingsStore(path).settings, Settings(screen="wide"))
             path.write_text("{", encoding="utf-8")
             self.assertEqual(SettingsStore(path).settings, Settings())
@@ -112,7 +128,7 @@ class SettingsMenuTests(unittest.TestCase):
                 asked.append((title, items))
                 if title == "Настройки":
                     adjust(0, -1)
-                    asked.append(("после", adjust(1, 1)))
+                    asked.append(("после", adjust(1, -1)))
                     return None  # «назад»
                 home_calls = sum(1 for t, _i in asked if t == "")
                 return items.index("Настройки") if home_calls == 1 else None
@@ -122,8 +138,8 @@ class SettingsMenuTests(unittest.TestCase):
             console.handle(OpenHome("RESET"))
             self.assertEqual(asked[0][1], ["Бонус", "Настройки", "Закрыть меню"])
             self.assertEqual(asked[2], ("после", ["Громкость:  ‹ 80% ›", "Звуки меню:  ‹ выкл ›",
-                                                  "Экран:  ‹ 4:3, как на PS2 ›",
-                                                  "Разрешение:  ‹ авто, под монитор ›", "Заставка при включении:  ‹ вкл ›",
+                                                  "Фон меню:  ‹ ночной город ›", "Заставка при включении:  ‹ вкл ›",
+                                                  "Экран:  ‹ 4:3, как на PS2 ›", "Разрешение:  ‹ авто, под монитор ›",
                                                   "Об этой консоли"]))
             self.assertEqual(len(changed), 2)
             self.assertEqual(SettingsStore(store.path).settings, Settings(volume=80, menu_sounds=False))
@@ -167,13 +183,13 @@ class SettingsMenuTests(unittest.TestCase):
 
 class AboutTests(unittest.TestCase):
     def test_about_opens_from_settings_and_returns(self):
-        store = SettingsStore(None)
-        opened, answers = [], iter([1, 5, None, None])   # Настройки → «Об этой консоли» → назад → назад
-        console = Console(Library.from_dict({"games": []}, Path("C:/ssd")), None, settings=store,
-                          menu=lambda title, items, adjust=None, **_boxes: next(answers),
-                          about=lambda: opened.append(1))
-        console.handle(OpenHome("RESET"))
-        self.assertEqual(opened, [1])
+        for hidden, row in (((), 6), ({("backdrop", "city")}, 5)):  # Настройки → «Об этой консоли» → назад → назад
+            opened, answers = [], iter([1, row, None, None])
+            console = Console(Library.from_dict({"games": []}, Path("C:/ssd")), None, settings=SettingsStore(None),
+                              menu=lambda title, items, adjust=None, **_boxes: next(answers),
+                              about=lambda: opened.append(1), settings_hidden=lambda: hidden)
+            console.handle(OpenHome("RESET"))
+            self.assertEqual(opened, [1])
 
 
 if __name__ == "__main__":

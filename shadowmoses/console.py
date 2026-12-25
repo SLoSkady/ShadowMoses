@@ -14,7 +14,7 @@ import threading
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Callable, Iterable
+from typing import Callable, Collection, Iterable
 
 from .emulators import NORMAL_PORTS, Emulator, LaunchError, Ports
 from . import awards as medals
@@ -264,6 +264,7 @@ class Console:
         hide_menu: Callable[[], None] = lambda: None,
         settings: SettingsStore | None = None,
         on_settings_changed: Callable[[Settings], None] = lambda s: None,
+        settings_hidden: Callable[[], Collection[tuple]] = lambda: (),
         read: Callable[[Game], int | None] = lambda game: None,
         leave_menu: Callable[[], None] | None = None,
         wait_release: Callable[[], None] = lambda: None,
@@ -297,6 +298,7 @@ class Console:
         self._hide_menu = hide_menu  # убрать меню, если его не сменила заставка загрузки
         self._settings = settings  # раздел «Настройки» меню RESET (None — раздела нет)
         self._on_settings_changed = on_settings_changed
+        self._settings_hidden = settings_hidden  # каких вариантов настроек на этой консоли нет: {(поле, значение)}
         self._read = read  # книжка из «Бонуса» (бэкстейдж): None — назад, CANCELLED — меню закрыли
         self._leave_menu = leave_menu or hide_menu  # убрать меню, возвращаясь в игру (музыка играет дальше)
         self._wait_release = wait_release  # дождаться, пока отпустят кнопки, — чтобы ✕ не дошёл до игры
@@ -477,7 +479,7 @@ class Console:
         snapshots = in_game and getattr(self._session.emulator, "supports_snapshot", False)
         exact = {
             "Бонус": "Дополнительный контент",
-            "Настройки": "Громкость, экран, разрешение и заставка при включении",
+            "Настройки": "Громкость, фон меню, заставка при включении, экран",
             "Закрыть меню": "Вернуться на рабочий стол. Меню снова откроется по кнопке RESET",
             "Выйти из игры": ("Закрыть игру. В следующий раз можно будет продолжить с этого места" if snapshots
                               else "Закрыть игру. Несохранённый прогресс пропадёт"),
@@ -500,6 +502,7 @@ class Console:
             ("Бэкстейдж", "Как создавалась PlayStation D"),
             ("Громкость:", "Громкость игр, музыки и звуков меню"),
             ("Звуки меню:", "Звуки при листании и выборе в меню"),
+            ("Фон меню:", "Что видно за списком. Сменится сразу"),
             ("Экран:", "Формат картинки. Сменится после перезапуска игры"),
             ("Разрешение:", "Чёткость картинки. Сменится после перезапуска игры"),
             ("Заставка при включении:", "У каждой игры своя: играет та, чей диск лежит в приводе" if self._intros()
@@ -756,16 +759,16 @@ class Console:
     def _settings_menu(self) -> bool:
         """Раздел «Настройки»: ←/→ меняют значение, сразу сохраняется. True — меню закрыли снаружи."""
         store = self._settings
-
-        about = len(prefs_menu.ITEMS)  # последний пункт — «Об этой консоли», у него нет значения
+        hidden = self._settings_hidden()
+        about = len(prefs_menu.offered(hidden))  # последний пункт — «Об этой консоли», у него нет значения
 
         def items() -> list[str]:
-            return prefs_menu.menu_items(store.settings) + [ABOUT_TITLE]
+            return prefs_menu.menu_items(store.settings, hidden) + [ABOUT_TITLE]
 
         def adjust(index: int, direction: int) -> list[str] | None:
             if index >= about:
                 return None
-            prefs_menu.step(store.settings, index, direction)
+            prefs_menu.step(store.settings, index, direction, hidden)
             store.save()
             self._on_settings_changed(store.settings)
             return items()

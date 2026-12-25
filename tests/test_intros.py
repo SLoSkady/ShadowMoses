@@ -81,6 +81,135 @@ class ClipTests(Folder):
         self.assertEqual(Theme(None).intro_clip(1920, 1080, ["mgs1"]), ([], None))
 
 
+class CityTests(Folder):
+    """Второй фон меню: свои кадры для двух видов экрана и свои концы у заставок. Прежний остаётся как был."""
+
+    def setUp(self):
+        super().setUp()
+        self.assertTrue(splash.gdip.startup())  # в программе это делает Splash.create()
+        self.clip("bg", 8)
+        self.clip("city/hd", 6)
+        self.clip("city/wide", 6)
+
+    @staticmethod
+    def home(frames):
+        return {p.parent.relative_to(p.parents[2]).as_posix() if p.parent.name in ("hd", "wide") else p.parent.name
+                for p in frames}
+
+    def window(self):
+        window = Splash(self.root)
+        self.addCleanup(window._covers.close)
+        self.addCleanup(self.finish, window)
+        return window
+
+    @staticmethod
+    def finish(window):
+        """Дождаться распаковщиков: пока поток читает кадр, временную папку не удалить."""
+        window._decoder.stop()
+        for thread in threading.enumerate():
+            if thread.name.startswith(("splash-decoder", "decoder-free")):
+                thread.join(5)
+
+    def test_frames_for_the_screen_and_the_setting(self):
+        theme = Theme(self.root)
+        self.assertEqual(self.home(theme.backdrop_frames(1920, 1080)), {"city/hd"})
+        self.assertEqual(self.home(theme.backdrop_frames(3440, 1440)), {"city/wide"})
+        theme.backdrop = "cubes"
+        for size in ((1920, 1080), (3440, 1440)):
+            self.assertEqual([p.name for p in theme.backdrop_frames(*size)], ["000.jpg", "002.jpg", "004.jpg", "006.jpg"])
+
+    def test_missing_or_half_copied_city_falls_back(self):
+        (self.root / "city/wide/002.jpg").unlink()
+        theme = Theme(self.root)
+        self.assertEqual(self.home(theme.backdrop_frames(3440, 1440)), {"city/hd"})  # широкие неполные — обычные
+        (self.root / "city/hd/000.jpg").unlink()
+        theme = Theme(self.root)
+        self.assertFalse(theme.has_city)
+        self.assertEqual(self.home(theme.backdrop_frames(3440, 1440)), {"bg"})
+        self.assertEqual(Theme(None).backdrop_frames(1920, 1080), [])
+
+    def test_intro_ends_with_the_backdrop_in_use(self):
+        self.clip("intros/MGS1/hd", 5, sound=True)
+        self.clip("intros/MGS1/wide", 5)
+        for name, first in (("intro", 1), ("MGS1", 3)):
+            (self.root / "city/ends" / name / "hd").mkdir(parents=True)
+            for i in range(first, 3 if name == "intro" else 5):
+                (self.root / "city/ends" / name / "hd" / f"{i:03d}.jpg").write_bytes(DOT)
+        theme = Theme(self.root)
+        frames, sound = theme.intro_clip(1920, 1080, ["mgs1"])
+        self.assertEqual([p.relative_to(self.root).as_posix() for p in frames],
+                         [f"intros/MGS1/hd/{i:03d}.jpg" for i in range(3)]
+                         + [f"city/ends/MGS1/hd/{i:03d}.jpg" for i in (3, 4)])
+        self.assertEqual(sound, self.root / "intros/MGS1/intro.wav")
+        self.assertEqual([p.parent.name for p in theme.intro_clip(1920, 1080)[0]], ["intro", "hd", "hd"])
+        with self.assertLogs(splash.log, "WARNING"):  # для широкого экрана концов нет — заставка идёт как раньше
+            self.assertEqual({p.parent.name for p in theme.intro_clip(3440, 1440, ["mgs1"])[0]}, {"wide"})
+        (self.root / "city/ends/MGS1/hd/004.jpg").unlink()
+        with self.assertLogs(splash.log, "WARNING"):  # конец скопировался не весь
+            self.assertEqual(len(theme.intro_clip(1920, 1080, ["mgs1"])[0]), 5)
+        theme.backdrop = "cubes"
+        self.assertEqual(theme.intro_clip(1920, 1080), (theme.intro, self.root / "intro.wav"))
+        self.assertEqual({p.parents[2].name for p in theme.intro_clip(1920, 1080, ["mgs1"])[0]}, {"intros"})
+
+    def test_decoder_takes_the_frames_made_for_the_screen(self):
+        decoder = self.window()._decoder
+        for size, part in (((3440, 1440), "wide"), ((1920, 1080), "hd")):
+            decoder.activate(True, size)
+            self.assertEqual((len(decoder.frames), decoder.frames[0].parent.name), (6, part))
+
+    def test_backdrop_changes_while_the_menu_is_open(self):
+        window = self.window()
+        window.hwnd, window._size, before = 1, (32, 16), window._decoder
+        before.start()
+        before.activate(True, window._size)
+        window.set_backdrop("city")
+        self.assertIs(window._decoder, before)  # тот же фон — ничего не трогаем
+        window.set_backdrop("cubes")
+        after = window._decoder
+        self.assertIsNot(after, before)
+        self.assertTrue(before._stop and after.active)
+        self.assertEqual(self.home(after.frames), {"bg"})
+        limit = time.monotonic() + 5
+        while (image := after.get(splash.clock())) is None and time.monotonic() < limit:
+            time.sleep(0.01)
+        self.assertIsNotNone(image)
+        after.release()
+        window.set_backdrop("city")
+        self.assertEqual(self.home(window._decoder.frames), {"city/hd"})
+
+    def test_menu_opens_even_if_the_frames_cannot_be_read(self):
+        for part in ("hd", "wide"):
+            for frame in (self.root / "city" / part).glob("*.jpg"):
+                frame.write_bytes(b"\0" * 64)
+        window = self.window()
+        window._size = (320, 180)
+        window._screens = [splash.Screen({"title": "", "subtitle": "", "items": ["Бонус"], "selected": 0}, 0.0)]
+        window._painter.prepare(window._screens[0], *window._size)
+        with self.assertLogs(splash.log, "WARNING") as heard, mock.patch.object(Splash, "_present") as shown:
+            splash.log.warning("кадры не читаются")
+            window._decoder.start()
+            window._decoder.activate(True, window._size)
+            buffer = window._render_frame(None, splash.clock(), 0.016)
+            shown.assert_not_called()  # сначала ждём: обычно кадры готовы через миг
+            window._decoder.since -= splash.BACKDROP_WAIT
+            window._render_frame(buffer, splash.clock(), 0.016)
+            shown.assert_called_once()  # ждать нечего — меню на простом градиенте
+        self.assertTrue(heard.output)
+
+    def test_sounds_with_echo_and_without(self):
+        for name in ("ok.wav", "shot.wav", "hall/ok.wav"):
+            (self.root / name).parent.mkdir(exist_ok=True)
+            (self.root / name).write_bytes(name.encode())
+        window = self.window()
+        self.assertTrue(window.theme.has_hall)
+        heard = lambda name: window._sound(name, 1.0).raw
+        self.assertEqual(heard("ok"), b"ok.wav")
+        window.theme.hall = True
+        self.assertEqual((heard("ok"), heard("shot")), (b"hall/ok.wav", b"shot.wav"))  # с эхом есть не у всех
+        window.theme.hall = False
+        self.assertEqual(heard("ok"), b"ok.wav")
+
+
 class SeamTests(Folder):
     def test_menu_background_starts_over_after_a_clip_opened_from_the_menu(self):
         self.clip("bg", 40)

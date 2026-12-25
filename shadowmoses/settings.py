@@ -1,9 +1,10 @@
-"""Настройки из меню RESET: громкость, звуки меню, формат экрана, разрешение (файл System/settings.json)."""
+"""Настройки из меню RESET: громкость, звуки и фон меню, формат экрана, разрешение (файл System/settings.json)."""
 
 from __future__ import annotations
 
 import json
 import logging
+from collections.abc import Collection
 from dataclasses import asdict, dataclass, fields
 from pathlib import Path
 
@@ -11,7 +12,9 @@ log = logging.getLogger(__name__)
 
 # Каждая настройка — список (значение, подпись). ←/→ — соседнее значение, ✕ — следующее по кругу.
 VOLUMES = [(v, f"{v}%") for v in (20, 40, 60, 80, 100)]
-MENU_SOUNDS = [(True, "вкл"), (False, "выкл")]
+MENU_SOUNDS = [(True, "как на PS2"), ("hall", "с эхом"), (False, "выкл")]
+BACKDROPS = [("city", "ночной город"), ("cubes", "кубики")]
+ON_OFF = [(True, "вкл"), (False, "выкл")]
 SCREENS = [
     ("4:3", "4:3, как на PS2"),
     ("wide", "16:9, где игра умеет"),  # патчи широкого экрана PCSX2; без патча — как было, 4:3
@@ -30,7 +33,8 @@ RESOLUTIONS = [
 @dataclass
 class Settings:
     volume: int = 100
-    menu_sounds: bool = True
+    menu_sounds: bool | str = True  # "hall" — те же звуки, но с эхом
+    backdrop: str = "city"    # фон меню
     screen: str = "4:3"
     resolution: str = "auto"
     intro: bool = True        # заставка при включении консоли
@@ -48,24 +52,32 @@ class Settings:
 ITEMS = [
     ("volume", "Громкость", VOLUMES, False),  # у громкости ← тише и → громче упираются в край
     ("menu_sounds", "Звуки меню", MENU_SOUNDS, True),
+    ("backdrop", "Фон меню", BACKDROPS, True),
+    ("intro", "Заставка при включении", ON_OFF, True),
     ("screen", "Экран", SCREENS, True),
     ("resolution", "Разрешение", RESOLUTIONS, True),
-    ("intro", "Заставка при включении", MENU_SOUNDS, True),
 ]
 
 
-def menu_items(settings: Settings) -> list[str]:
+def offered(hidden: Collection[tuple] = ()) -> list[tuple]:
+    """Настройки, в которых есть из чего выбирать. hidden — чего на этой консоли нет: {(поле, значение)}."""
+    rows = [(name, caption, [c for c in choices if (name, c[0]) not in hidden], wrap)
+            for name, caption, choices, wrap in ITEMS]
+    return [row for row in rows if len(row[2]) > 1]
+
+
+def menu_items(settings: Settings, hidden: Collection[tuple] = ()) -> list[str]:
     result = []
-    for name, caption, choices, _wrap in ITEMS:
+    for name, caption, choices, _wrap in offered(hidden):
         value = getattr(settings, name)
-        text = next((t for v, t in choices if v == value), str(value))
+        text = next((t for v, t in choices if v == value), choices[0][1])
         result.append(f"{caption}:  ‹ {text} ›")  # стрелки — значение листается ←/→
     return result
 
 
-def step(settings: Settings, index: int, direction: int) -> None:
+def step(settings: Settings, index: int, direction: int, hidden: Collection[tuple] = ()) -> None:
     """Сдвинуть index-ю настройку: -1 / +1 — ←/→, 0 — ✕ (следующее значение, всегда по кругу)."""
-    name, _caption, choices, wrap = ITEMS[index]
+    name, _caption, choices, wrap = offered(hidden)[index]
     values = [v for v, _t in choices]
     current = getattr(settings, name)
     i = values.index(current) if current in values else 0

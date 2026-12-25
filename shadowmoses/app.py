@@ -88,10 +88,13 @@ def tracks_word(n: int) -> str:
     return "треков"
 
 
-def apply_menu_sound(splash, settings) -> None:
-    """Звуки меню: вкл/выкл и громкость — та же, что у игр."""
+def apply_menu_look(splash, settings) -> None:
+    """Звуки меню (громкость — та же, что у игр) и фон."""
     splash.muted = not settings.menu_sounds
     splash.volume = settings.volume / 100
+    splash.theme.hall = settings.menu_sounds == "hall"
+    splash.set_backdrop(settings.backdrop)
+
 
 def main(argv: list[str] | None = None) -> int:
     args = parse_args(argv)
@@ -314,9 +317,16 @@ def main(argv: list[str] | None = None) -> int:
         threading.Thread(target=run, name="game-volume", daemon=True).start()
 
     def settings_changed(s) -> None:
-        apply_menu_sound(splash, s)
+        apply_menu_look(splash, s)
         music.apply_volume()
         game_volume(console.session, follow=0.0)  # игра идёт — громкость меняется сразу
+
+    def settings_hidden() -> set[tuple]:
+        """Чего нет в оформлении этой консоли — того нет и в «Настройках»."""
+        theme = splash.theme
+        there = {("backdrop", "city"): theme.has_city, ("backdrop", "cubes"): bool(theme.frames),
+                 ("menu_sounds", "hall"): theme.has_hall}
+        return {choice for choice, ok in there.items() if not ok}
 
     def close_menu() -> None:
         splash.hide_menu()
@@ -535,6 +545,7 @@ def main(argv: list[str] | None = None) -> int:
         on_event=earn,
         settings=prefs,
         on_settings_changed=settings_changed,
+        settings_hidden=settings_hidden,
         on_game_started=game_volume,
         store=store,
         home_ports=pad_ports.home,
@@ -691,7 +702,7 @@ def main(argv: list[str] | None = None) -> int:
     # Окно «Автозапуск» Windows убираем только для дисков консоли.
     autoplay = AutoPlayBlocker(should_cancel=lambda path, label: library.knows(label))
     splash = Splash(layout.theme)
-    apply_menu_sound(splash, prefs.settings)
+    apply_menu_look(splash, prefs.settings)
     splash.set_music(music.now_playing)
     splash.set_covers(console.cover)
     splash.set_cat(Guests(Box(on_spotted=box_spotted), Cat(on_scared=lambda: earn("cat"))))

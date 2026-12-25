@@ -3,6 +3,8 @@
 
 Фон, логотип и звуки берутся из папки System/theme на SSD (её делает отдельный скрипт оформления):
   bg/*.jpg — кадры зацикленной анимации (ANIM_FPS кадров в секунду), logo.png — логотип,
+  city/hd/*.jpg и city/wide/*.jpg — второй фон, «ночной город» (BG_FPS кадров в секунду; какой из двух показывать —
+  «Настройки» → «Фон меню»), city/ends/<ИМЯ>/hd|wide/*.jpg — последние кадры заставок для этого фона,
   intro/*.jpg и intro.wav — заставка при включении (INTRO_FPS кадров в секунду), intro_wide/*.jpg — она же
   для ультрашироких экранов; её последние кадры — уже фон меню, начиная с первого кадра bg,
   intros/<ИМЯ>/hd/*.jpg, wide/*.jpg и intro.wav — свои заставки у игр: играет та, чей диск лежит в приводе
@@ -11,7 +13,7 @@
   player/ — плеер: коробки альбомов, диски и разобранный звук для эквалайзера (player_view.py),
   open.wav / move.wav / ok.wav / back.wav — звуки меню, award.wav — новая награда, spirit*.wav, bit, gold, crack,
   level, stop, discgame, alert, codec, eat, cardboard, static и snake.wav — голоса пасхалок (чего нет, вместо того —
-  похожий звук меню, см. SOUND_FALLBACK),
+  похожий звук меню, см. SOUND_FALLBACK), hall/*.wav — звуки меню с эхом («Настройки» → «Звуки меню»),
   intro.beat рядом с intro.wav — вибрация геймпада в такт заставке (BEAT_RATE байт в секунду). Ничего из этого
   не обязательно: без кадров фон — просто синий градиент, без звуков — тишина.
 
@@ -149,6 +151,7 @@ SAVER_FADE_IN, SAVER_FADE_OUT = 1.5, 0.5  # заставка простоя пр
 PAGE_TEXT = 21                                  # размер текста книжки (в единицах 1280 × 720)
 PAGE_TEXT_COLOR = argb(235, 232, 240, 255)
 PAGE_DIM = argb(70, 0, 0, 0)                   # фон под страницей чуть темнее, чем под меню: легче читать
+BACKDROP_WAIT = 2.0  # секунд ждём первый кадр фона; не читаются — меню откроется на простом градиенте
 VISIBLE_ROWS, WHOLE_ROWS = 5, 6  # длинный список показывает по пять пунктов и листается; шесть ещё входят целиком
 
 # Макет рисуется в «единицах» экрана 1280 × 720 и масштабируется под настоящий экран.
@@ -254,9 +257,13 @@ class Theme:
         self.intro: list[Path] = []       # заставка при включении: intro/*.jpg (INTRO_FPS) + intro.wav
         self.intro_wide: list[Path] = []  # она же для ультрашироких экранов
         self.intros: dict[str, Path] = {}  # заставки игр: имя (без учёта регистра) → папка
+        self.city: dict[str, list[Path]] = {}  # второй фон: "hd" и "wide" → кадры (BG_FPS в секунду)
+        self.backdrop = "city"  # какой фон выбран: "city" или "cubes" (папка bg); нет выбранного — будет другой
+        self.hall = False       # звуки меню с эхом (папка hall)
         self.logo = None
         if folder is not None and folder.is_dir():
             self.frames = sorted((folder / "bg").glob("*.jpg"))
+            self.city = {part: whole_clip(folder / "city" / part) for part in ("hd", "wide")}
             self.intro = sorted((folder / "intro").glob("*.jpg"))
             self.intro_wide = sorted((folder / "intro_wide").glob("*.jpg"))
             if (folder / "intros").is_dir():
@@ -264,7 +271,37 @@ class Theme:
             logo = folder / "logo.png"
             if logo.is_file():
                 self.logo = logo
-        log.info("Оформление: кадров фона %d, логотип %s", len(self.frames), "есть" if self.logo else "нет")
+        log.info("Оформление: кадров фона %d, ночной город %d + %d, логотип %s", len(self.frames),
+                 len(self.city.get("hd", ())), len(self.city.get("wide", ())), "есть" if self.logo else "нет")
+
+    @property
+    def has_city(self) -> bool:
+        return any(self.city.values())
+
+    @property
+    def has_hall(self) -> bool:
+        return self.folder is not None and (self.folder / "hall").is_dir()
+
+    def _parts(self, width: int, height: int) -> tuple[str, str]:
+        """Какие кадры брать для такого экрана: сначала свои, а нет их — другие."""
+        return ("wide", "hd") if self._is_wide(width, height) else ("hd", "wide")
+
+    def backdrop_frames(self, width: int, height: int) -> list[Path]:
+        """Кадры фона меню для такого экрана, BG_FPS в секунду."""
+        city = next((self.city[part] for part in self._parts(width, height) if self.city.get(part)), [])
+        cubes = self.frames[::ANIM_FPS // BG_FPS]
+        return (city or cubes) if self.backdrop == "city" else (cubes or city)
+
+    def _ending(self, frames: list[Path], name: str, part: str) -> list[Path]:
+        """Последние кадры заставки — уже фон меню, поэтому у ночного города они свои: city/ends/<name>/<part>."""
+        if self.backdrop != "city" or not self.has_city:
+            return frames
+        ends = sorted((self.folder / "city" / "ends" / name / part).glob("*.jpg"))
+        start = len(frames) - len(ends)
+        if not ends or [p.name for p in frames[start:]] != [p.name for p in ends]:
+            log.warning("Заставка %s (%s): нет конца для ночного города", name, part)
+            return frames
+        return frames[:start] + ends
 
     def intro_for(self, width: int, height: int) -> list[Path]:
         """Кадры заставки для такого экрана: на ультрашироком обычные пришлось бы обрезать сверху и снизу."""
@@ -280,19 +317,28 @@ class Theme:
         Своей нет или она скопировалась не вся — играет обычная."""
         game = next((self.intros[n.lower()] for n in names if n.lower() in self.intros), None)
         if game is not None:
-            for part in ("wide", "hd") if self._is_wide(width, height) else ("hd", "wide"):
-                frames = sorted((game / part).glob("*.jpg"))
-                if frames and frames[-1].stem == f"{len(frames) - 1:03d}":  # номера без пропусков
+            for part in self._parts(width, height):
+                frames = whole_clip(game / part)
+                if frames:
                     sound = game / "intro.wav"
-                    return frames, sound if sound.is_file() else None
+                    return self._ending(frames, game.name, part), sound if sound.is_file() else None
             log.warning("Заставка %s неполная — играет обычная", game.name)
-        return self.intro_for(width, height), self.sound("intro")
+        frames = self.intro_for(width, height)
+        if frames:
+            frames = self._ending(frames, "intro", "wide" if frames is self.intro_wide else "hd")
+        return frames, self.sound("intro")
 
     def sound(self, name: str) -> Path | None:
         if self.folder is None:
             return None
-        path = self.folder / f"{name}.wav"
-        return path if path.is_file() else None
+        places = (self.folder / "hall", self.folder) if self.hall else (self.folder,)
+        return next((path for place in places if (path := place / f"{name}.wav").is_file()), None)
+
+
+def whole_clip(folder: Path) -> list[Path]:
+    """Кадры из папки (000.jpg, 001.jpg…) или пусто, если скопировались не все."""
+    frames = sorted(folder.glob("*.jpg"))
+    return frames if frames and frames[-1].stem == f"{len(frames) - 1:03d}" else []
 
 
 # --- WinAPI ---------------------------------------------------------------
@@ -468,10 +514,13 @@ class FrameDecoder:
     SLOTS = 8
     WORKERS = 2
 
-    def __init__(self, frames: list[Path], fps: float = ANIM_FPS):
+    def __init__(self, frames: list[Path], fps: float = ANIM_FPS, pick=None):
+        """pick(размер) → кадры для экрана такого размера: их столько же, только картинка другой ширины."""
         self.frames = frames
         self.fps = fps
+        self._pick = pick
         self.started = clock()
+        self.since = self.started  # когда кадры понадобились
         self._lock = threading.Lock()
         self._size = (0, 0)
         self._slots: list[gdip.Image] = []
@@ -530,9 +579,13 @@ class FrameDecoder:
 
     def activate(self, on: bool, size: tuple[int, int] = (0, 0)) -> None:
         with self._lock:
+            if on and not self._active:
+                self.since = clock()
             self._active = on
             if on and size != self._size:
                 self._size = size
+                if self._pick is not None:
+                    self.frames = self._pick(size)
                 self._ready.clear()
                 self._shown = None
         if on:
@@ -867,8 +920,8 @@ class Painter:
             g.blit(frame)
             g.copy_mode(False)
             return
-        index = int((clock() - self._started) * ANIM_FPS) % len(self.theme.frames) if self.theme.frames else -1
-        image = gdip.Image.load(self.theme.frames[index]) if index >= 0 else None
+        frames = self.theme.backdrop_frames(width, height)
+        image = gdip.Image.load(frames[int((clock() - self._started) * BG_FPS) % len(frames)]) if frames else None
         if image is None:
             g.gradient_rect(0, 0, width, height, BG_TOP, BG_BOTTOM, horizontal=False)
             return
@@ -1777,8 +1830,7 @@ class Splash:
                 self._painter.player = PlayerView(self._painter, theme_folder / "player")
             except Exception:
                 log.exception("Плеер: остаётся простая карточка")
-        # фон — 30 кадров/с (каждый второй из 60): ровно и без рывков, а меню и переходы — 60 кадров/с
-        self._decoder = FrameDecoder(self.theme.frames[::ANIM_FPS // BG_FPS], fps=BG_FPS)
+        self._decoder = self._backdrop_decoder()
         self._lock = threading.Lock()
         self._screens: list[Screen] = []
         self._visible = False
@@ -1789,6 +1841,26 @@ class Splash:
         self._render_thread: threading.Thread | None = None
         self._size = (0, 0)
         self._alpha = 0  # текущая прозрачность окна (0–255)
+
+    def _backdrop_decoder(self) -> FrameDecoder:
+        # фон — 30 кадров/с (у кубиков — каждый второй из 60): ровно и без рывков, а меню и переходы — 60 кадров/с
+        return FrameDecoder(self.theme.backdrop_frames(0, 0), fps=BG_FPS,
+                            pick=lambda size: self.theme.backdrop_frames(*size))
+
+    def set_backdrop(self, name: str) -> None:
+        """Другой фон меню («Настройки» → «Фон меню»): "city" или "cubes". Меню открыто — сменится сразу."""
+        if name == self.theme.backdrop:
+            return
+        self.theme.backdrop = name
+        new = self._backdrop_decoder()
+        if self.hwnd:
+            new.start()
+        with self._lock:
+            old, self._decoder = self._decoder, new
+        if old.active:
+            new.activate(True, self._size)
+        old.stop(free=True)
+        log.info("Фон меню: %s", name)
 
     def create(self) -> bool:
         """Создать окно (в главном потоке, до цикла сообщений). False — не вышло, работаем без заставки."""
@@ -2105,7 +2177,7 @@ class Splash:
     def _sound(self, name: str, volume: float):
         """Звук с нужной громкостью — уже в памяти. Буферы не освобождаем: звук играет асинхронно
         из этой памяти, а вариантов всего несколько (4 звука × 5 громкостей)."""
-        key = (name, round(volume * 100))
+        key = (name, self.theme.hall, round(volume * 100))
         if key not in self._sounds:
             path = self.theme.sound(name) or self.theme.sound(SOUND_FALLBACK.get(name, name))
             if path is None:
@@ -2306,8 +2378,9 @@ class Splash:
             if intro is not None:
                 self._intro_frame(intro, hiding, mem, width, height, now, fading_out_at, shown_at)
                 return buffer
-            frame = self._decoder.get(now) if self.theme.frames else None
-            if frame is None and self.theme.frames:
+            decoder = self._decoder  # фон могут сменить в настройках посреди кадра
+            frame = decoder.get(now) if decoder.frames else None
+            if frame is None and decoder.frames and now - decoder.since < BACKDROP_WAIT:
                 # кадров фона ещё нет (окно только открылось): ничего не рисуем и не проявляем окно,
                 # иначе мелькнул бы пустой градиент
                 with self._lock:
@@ -2322,7 +2395,7 @@ class Splash:
                         g.gradient_rect(0, 0, width, height, BG_TOP, BG_BOTTOM, horizontal=False)
             finally:
                 if frame is not None:
-                    self._decoder.release()
+                    decoder.release()
             with self._lock:
                 on, since = self._saver_on, self._saver_since
             if on:
@@ -2339,9 +2412,9 @@ class Splash:
         """Кадр заставки — целиком вместо фона и меню. Её последние кадры — уже фон меню с логотипом, поэтому
         меню открываем чуть раньше конца: оно проступает поверх той же самой картинки, стыка не видно."""
         self._follow_sound(intro, now)
-        end = intro.end
-        if now >= end - INTRO_WARM and not self._decoder.active:
-            self._decoder.restart(end, (width, height))  # фон меню пойдёт с первого кадра, едва кончится заставка
+        end, decoder = intro.end, self._decoder
+        if now >= end - INTRO_WARM and not decoder.active:
+            decoder.restart(end, (width, height))  # фон меню пойдёт с первого кадра, едва кончится заставка
         with self._lock:
             then = self._intro_then
             closing = not hiding and now >= end - (INTRO_TAIL if then is not None else 0.0)
@@ -2353,10 +2426,10 @@ class Splash:
             user32.PostMessageW(self.hwnd, WM_SPLASH_HIDE, 0, 0)
         if now >= end and fading_out_at is None:
             # заставка кончилась, а меню ещё собирается: фон живёт дальше, логотип на месте
-            frame = self._decoder.get(now)
+            frame = decoder.get(now)
             if frame is not None:
                 gdi32.BitBlt(mem, 0, 0, width, height, frame.dc, 0, 0, SRCCOPY)
-                self._decoder.release()
+                decoder.release()
                 alpha_blend(mem, 0, 0, self._painter.chrome(width, height), 1.0)
                 self._present(mem, width, height, now, fading_out_at, shown_at)
                 return
