@@ -12,11 +12,11 @@ import time
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
 
-from . import APP_NAME, __version__, picker, reader, winapi
+from . import APP_NAME, __version__, controls, picker, reader, winapi
 from .autoplay import AutoPlayBlocker
 from .console import (PS2_SYSTEM, Console, SnapshotStore, DiscInserted, DiscRemoved, ExitRequested, LaunchFromDrive, OpenHome, SessionStore,
                       SwapPorts, CONFIRM_NO)
-from .drives import DriveWatcher
+from .drives import DriveWatcher, LastDisc
 from .emulators import Emulators
 from .gamepad import SHOT_COMBO, SHOT_EXCLUDE, SWAP_COMBO, ComboWatcher, XInput
 from .library import Library, LibraryError
@@ -91,6 +91,7 @@ def apply_menu_sound(splash, settings) -> None:
 def main(argv: list[str] | None = None) -> int:
     args = parse_args(argv)
     winapi.set_quiet_error_mode()
+    winapi.use_real_pixels()
 
     instance = winapi.SingleInstance(MUTEX_NAME)
     if instance.already_running:
@@ -124,9 +125,10 @@ def main(argv: list[str] | None = None) -> int:
     emulators.prepare_all()
     # плеер в меню (R2): играет, только пока меню открыто
     music = Music(layout.music, None if args.dry_run else layout.system / "music.json",
-                  volume=lambda: prefs.settings.volume / 100)
+                  volume=lambda: prefs.settings.volume / 100, sound=layout.theme / "player" / "sound")
 
-    def open_menu(title, items, adjust=None, hints=None, triangle=False, cross=False, item_hints=None):
+    def open_menu(title, items, adjust=None, hints=None, triangle=False, cross=False, item_hints=None, covers=None,
+                  start=0, secret=False):
         if not splash.hwnd:
             return None
         first = not splash.showing_menu  # звук открытия и музыка — только у первого экрана меню
@@ -136,7 +138,18 @@ def main(argv: list[str] | None = None) -> int:
                              sound="open" if first else None,
                              music=lambda: picker.player(splash, xinput, music), busy=lambda: music.playing,
                              descriptions=console.describe(title, items), hints=hints, triangle=triangle,
-                             cross=cross, item_hints=item_hints)
+                             cross=cross, item_hints=item_hints, covers=covers, start=start, secret=secret)
+
+    def watch_intro(name: str) -> int | None:
+        """Тайный список: посмотреть заставку. Музыка плеера на это время — на паузу."""
+        was_playing = music.playing
+        if was_playing:
+            music.toggle_pause()
+        try:
+            return picker.watch(splash, xinput, lambda then: splash.play_intro(then=then, names=(name,)))
+        finally:
+            if was_playing and music.paused:
+                music.toggle_pause()
 
     def game_volume(session, follow: float = 30.0) -> None:
         """Громкость из настроек — звуку идущей игры, в микшере Windows: меняется сразу, даже посреди игры.
@@ -223,7 +236,7 @@ def main(argv: list[str] | None = None) -> int:
     def ask_delete(shot) -> str:
         """«Удалить снимок?» — "yes" (удалён) / "no" / "cancel" (меню закрыли RESET)."""
         answer = picker.choose(splash, xinput, "Удалить снимок?", [CONFIRM_NO, "Да, удалить"], hide=False,
-                               sound=None, descriptions=["", "Снимок пропадёт насовсем"])
+                               sound=None, descriptions=["", "Снимок пропадёт насовсем"], covers=[(), ()])
         if answer == picker.CANCELLED:
             return "cancel"
         if answer != 1:
@@ -330,6 +343,19 @@ def main(argv: list[str] | None = None) -> int:
         page = {"kind": "numbers", "title": "Всего", "items": items, "hints": [("назад", "circle")]}
         return picker.read(splash, xinput, [page])
 
+    def show_controls() -> int | None:
+        """«Управление»: какие кнопки что делают; нажатые на геймпаде загораются на рисунке."""
+        return picker.read(splash, xinput, controls.pages())
+
+    def show_trouble(title: str, lines: list[str]) -> None:
+        """Игра не запустилась — объяснить на весь экран: уведомление у часов за меню и играми не видно."""
+        if not splash.hwnd:
+            return
+        page = {"kind": "text", "heading": title, "cont": False, "paras": lines, "images": [],
+                "hints": [("закрыть", "circle")]}
+        picker.read(splash, xinput, [page], ok_closes=True)
+        close_menu()
+
     def read_document(game) -> int | None:
         try:
             pages = splash.paginate(reader.load(game.document))
@@ -360,13 +386,17 @@ def main(argv: list[str] | None = None) -> int:
         leave_menu=lambda: splash.hide_menu(),
         wait_release=lambda: picker.wait_release(xinput),
         on_game_closed=lambda: None if splash.showing_menu else music.on_menu_close(),
-        snapshots=None if args.dry_run else SnapshotStore(layout.runtime / "snapshots.json"),
+        snapshots=None if args.dry_run else SnapshotStore(layout.runtime / "snapshots.json", layout.root),
         stats=console_stats,
         about=show_about,
         gallery=show_gallery,
         totals=show_totals,
+        controls=show_controls,
+        trouble_page=show_trouble,
         shot_count=shots.count,
         delete_shots=shots.delete_all,
+        intros=lambda: splash.theme.intros,
+        watch_intro=watch_intro,
         settings=prefs,
         on_settings_changed=settings_changed,
         on_game_started=game_volume,
@@ -380,7 +410,37 @@ def main(argv: list[str] | None = None) -> int:
         texts = [text for _code, text in console.home_items()]
         return texts, console.describe("", texts)
 
+    last_disc = LastDisc(None if args.dry_run else layout.runtime / "last_disc.txt")
+
+    def disc_for_intro() -> tuple[str, ...]:
+        """Чей диск лежит в приводе (возможные имена заставки). Консоль только включили — диск ещё
+        раскручивается, привод молчит до 15 секунд: тогда верим памяти, какой диск в нём оставили."""
+        if watcher.ready.wait(1.5):
+            return console.cover()
+        label = last_disc.get()
+        log.info("Привод ещё не ответил; в прошлый раз в нём был диск: %s", label or "нет")
+        return console.names_of(label)
+
+    def first_look() -> None:
+        """Привод ответил, что в нём лежало при включении: запомнить, а если главное меню уже открыто —
+        добавить в него «Играть: …» (иначе пункт появился бы только в следующий раз)."""
+        watcher.ready.wait()
+        for wait in (0, 20):  # второй раз — если диск раскручивался и привод сначала ответил, что пуст
+            time.sleep(wait)
+            ours = [d.label for d in watcher.snapshot() if console.names_of(d.label)]
+            if ours:
+                last_disc.put(ours[0])
+                for pause in (0, 0.5, 1.5):  # не один раз: меню могло как раз открываться
+                    time.sleep(pause)
+                    if console.home_open:
+                        picker.refresh_active(home_source)
+                return
+        if winapi.drive_letters({winapi.DRIVE_CDROM}):
+            last_disc.put("")
+
     def on_insert(drive) -> None:
+        if console.names_of(drive.label):
+            last_disc.put(drive.label)
         # Открыто главное меню и игры нет: диск не запускается сам, а в меню появляется «Играть: …» —
         # без закрытия меню и мелькания рабочего стола. В остальных случаях — сразу играем диск.
         if console.home_open and console.session is None and picker.refresh_active(home_source):
@@ -390,6 +450,8 @@ def main(argv: list[str] | None = None) -> int:
         console.post(DiscInserted(drive.drive, drive.label))
 
     def on_remove(drive) -> None:
+        if drive.drive[:1] in winapi.drive_letters({winapi.DRIVE_CDROM}):  # вынули диск, а не отключили консоль
+            last_disc.put("")
         if console.home_open:
             picker.refresh_active(home_source)  # пункт «Играть» исчезает
         console.post(DiscRemoved(drive.drive, drive.label))
@@ -406,13 +468,14 @@ def main(argv: list[str] | None = None) -> int:
     )
     combo = ComboWatcher(
         xinput.buttons if xinput else None,
-        is_active=lambda: console.is_running,
+        is_active=lambda: True,  # и без игры: запасной RESET, если кнопка на корпусе не сработает
         on_combo=lambda: on_reset("геймпад: SELECT + START"),  # то же, что RESET: пауза и меню, не выход
     )
 
     def can_swap_ports() -> bool:
+        # в открытом меню — нет: иначе геймпад переставился бы, когда из него выйдут
         session = console.session
-        return session is not None and session.emulator.supports_port_swap
+        return session is not None and session.emulator.supports_port_swap and not splash.showing_menu
 
     swap_combo = ComboWatcher(
         xinput.buttons if xinput else None,
@@ -494,6 +557,7 @@ def main(argv: list[str] | None = None) -> int:
     splash = Splash(layout.theme)
     apply_menu_sound(splash, prefs.settings)
     splash.set_music(music.now_playing)
+    splash.set_covers(console.cover)
     status_cache = {"at": 0.0, "value": None}
 
     def status() -> dict:
@@ -514,6 +578,7 @@ def main(argv: list[str] | None = None) -> int:
 
     console.start()
     watcher.start()
+    threading.Thread(target=first_look, name="first-look", daemon=True).start()
     if args.resume:
         def resume() -> None:
             watcher.ready.wait(15)  # сначала программа должна узнать, что лежит в приводах
@@ -529,15 +594,16 @@ def main(argv: list[str] | None = None) -> int:
         try:
             from . import components
             lacking = components.missing()
+            values = components.missing_registry()
         except Exception:
             log.exception("Проверка компонентов")
             return
-        if not lacking:
+        if not lacking and not values:
             log.info("Компоненты для игр на месте (Visual C++, DirectX 9)")
             return
-        log.warning("Не хватает компонентов для игр: %s", components.describe(lacking))
+        log.warning("Не хватает компонентов для игр: %s", components.describe(lacking + values))
         tray.notify("Не хватает компонентов для игр",
-                    f"{', '.join(c.name for c in lacking)}. Запустите «Установить компоненты для игр» "
+                    f"{', '.join(c.name for c in lacking + values)}. Запустите «Установить компоненты для игр» "
                     "на накопителе консоли (один раз).", "warning")
 
     threading.Thread(target=check_components, name="components", daemon=True).start()
@@ -561,8 +627,8 @@ def main(argv: list[str] | None = None) -> int:
                     else:
                         splash.hide()
 
-                threading.Thread(target=splash.play_intro, kwargs={"then": after_intro}, name="intro",
-                                 daemon=True).start()
+                threading.Thread(target=lambda: splash.play_intro(then=after_intro, names=disc_for_intro()),
+                                 name="intro", daemon=True).start()
         tray.run()
     finally:
         log.info("Выход (код %d)", exit_code)

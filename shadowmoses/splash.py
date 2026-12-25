@@ -3,6 +3,12 @@
 
 Фон, логотип и звуки берутся из папки System/theme на SSD (её делает отдельный скрипт оформления):
   bg/*.jpg — кадры зацикленной анимации (ANIM_FPS кадров в секунду), logo.png — логотип,
+  intro/*.jpg и intro.wav — заставка при включении (INTRO_FPS кадров в секунду), intro_wide/*.jpg — она же
+  для ультрашироких экранов; её последние кадры — уже фон меню, начиная с первого кадра bg,
+  intros/<ИМЯ>/hd/*.jpg, wide/*.jpg и intro.wav — свои заставки у игр: играет та, чей диск лежит в приводе
+  (имя — id игры, метка диска или сборника, как у коробок),
+  covers/ — коробки игр, которые стоят справа от списка (covers.py),
+  player/ — плеер: коробки альбомов, диски и разобранный звук для эквалайзера (player_view.py),
   open.wav / move.wav / ok.wav / back.wav — звуки меню. Ничего из этого не обязательно:
   без кадров фон — просто синий градиент, без звуков — тишина.
 
@@ -31,13 +37,17 @@ import time
 import wave
 from ctypes import wintypes as wt
 from pathlib import Path
+from typing import Iterable
 
-from . import APP_NAME, gdip, reader, winapi
+from . import APP_NAME, controls, gdip, reader, waveout, wic, winapi
 from .inputblock import BLOCK
 from .gdip import argb
 from .tray import WNDCLASSW
 
 log = logging.getLogger(__name__)
+# Часы отрисовки. time.monotonic в Python 3.12 тикает раз в 15,6 мс — почти целый кадр: по нему движение
+# в меню и заставке шло неровно, хотя кадров хватало.
+clock = time.perf_counter
 user32 = winapi.user32
 gdi32 = winapi.gdi32
 winmm = ctypes.WinDLL("winmm")
@@ -74,11 +84,17 @@ SND_ASYNC, SND_NODEFAULT, SND_MEMORY = 0x1, 0x2, 0x4
 ANIM_FPS = 60          # кадров фона в секунду в файлах (так их делает скрипт оформления)
 BG_FPS = 30            # сколько из них показывать: ровные 30 смотрятся плавнее, чем неровные 60
 RENDER_FPS = 60        # меню, рамка выбора, переходы
-INTRO_FPS = 30         # кадров заставки при включении в секунду
+INTRO_FPS = 60         # кадров заставки при включении в секунду
+INTRO_TAIL = 0.20      # столько секунд в конце заставки — уже фон меню: само меню открываем в этот момент
+INTRO_WARM = 0.80      # за сколько до конца заставки начать распаковывать фон меню
+INTRO_DISSOLVE = 0.30  # заставку включили из меню: за столько секунд меню в ней растворяется
+INTRO_SYNC = 0.25      # звук и картинка разошлись больше чем на столько — со звуком беда, за ним не тянемся
+WIDE_ASPECT = 2.1      # с такого отношения сторон экран ультраширокий (21:9 — это 2,33 и 2,39)
 FADE_IN = 0.30         # секунды: окно проявляется
 FADE_OUT = 0.40        # окно гаснет (меню закрыли, игра запустилась)
 CROSSFADE = 0.38       # смена экрана (меню → подменю, меню → загрузка)
 QUICK_CUT = 0.15       # экран успел проявиться меньше чем на столько — при быстрой смене он не гаснет, а исчезает
+CHROME_FADE = 0.25     # логотип, затемнение слева и строка состояния: появиться или погаснуть
 SLIDE = 16             # на сколько точек (экрана 1280×720) новый экран выезжает справа (меньше — спокойнее)
 SELECT_SPEED = 13.0    # как быстро рамка выбора догоняет пункт (больше — быстрее)
 
@@ -97,7 +113,7 @@ LIGHT = ("Bahnschrift Light SemiCondensed", "Bahnschrift", "Segoe UI Light", "Se
 SEMILIGHT = ("Bahnschrift SemiLight SemiCondensed", "Bahnschrift", "Segoe UI Semilight", "Segoe UI")
 
 INSERT_DISC = "Вставьте диск, чтобы начать игру"
-SOUND_FALLBACK = {"shot": "ok"}
+SOUND_FALLBACK = {"shot": "ok", "secret": "ok"}
 UI_SOUND_GAIN = 0.5  # звуки меню и снимка — вдвое тише громкости игр (на полной они резали слух)
 SOUND_GAIN = {"back": 0.55}  # «назад» — низкий долгий звон, на одной громкости с остальными он громче  # нет своего звука в теме (shot.wav) — играет этот"
 PLAY_PREFIX = "Играть: "  # пункт главного меню, когда диск уже в приводе — тогда «Вставьте диск» не пишем
@@ -115,7 +131,8 @@ TOAST_TIME = 6.0
 SAVER_FADE_IN, SAVER_FADE_OUT = 1.5, 0.5  # заставка простоя проявляется медленно, уходит быстро                                # секунд висит карточка «Сейчас играет»
 PAGE_TEXT = 21                                  # размер текста книжки (в единицах 1280 × 720)
 PAGE_TEXT_COLOR = argb(235, 232, 240, 255)
-VISIBLE_ROWS = 5
+PAGE_DIM = argb(70, 0, 0, 0)                   # фон под страницей чуть темнее, чем под меню: легче читать
+VISIBLE_ROWS, WHOLE_ROWS = 5, 6  # длинный список показывает по пять пунктов и листается; шесть ещё входят целиком
 
 # Макет рисуется в «единицах» экрана 1280 × 720 и масштабируется под настоящий экран.
 REF_W, REF_H = 1280, 720
@@ -143,7 +160,7 @@ def ease_out(t: float) -> float:
 
 
 def scroll_first(count: int, selected: int) -> int:
-    if count <= VISIBLE_ROWS:
+    if count <= WHOLE_ROWS:
         return 0
     return min(max(0, selected - VISIBLE_ROWS // 2), count - VISIBLE_ROWS)
 
@@ -160,19 +177,22 @@ def menu_rows(width: int, height: int, count: int, selected: int,
               home: bool = False) -> list[tuple[int, tuple[int, int, int, int]]]:
     """Видимые пункты меню: (номер пункта, прямоугольник рамки). Отдельно — чтобы проверять в тестах.
 
-    Больше VISIBLE_ROWS пунктов не помещается — список прокручивается так, чтобы выбранный был виден.
+    Шесть пунктов стоят чуть плотнее, а больше не помещается: список прокручивается так, чтобы выбранный был
+    виден, и под ним остаётся место для стрелки «есть ещё».
     home — главное меню: подсказка к пункту стоит выше, над «Вставьте диск», и длинный список
     (появился пункт «Играть») поднимается, чтобы нижний пункт не наезжал на неё.
     """
     s = scale(width, height)
     first = scroll_first(count, selected)
     rows = []
-    shown = min(count, VISIBLE_ROWS)
-    top_units = 250 if not home else min(250, home_desc_y(width, height) / s - 12 - 54 - (shown - 1) * 78)
-    top = round(top_units * s)
-    step = round(78 * s)
+    shown = count if count <= WHOLE_ROWS else VISIBLE_ROWS
+    # ниже нижнего пункта (в единицах 1280 × 720) — подсказка, а в длинном списке ещё и стрелка
+    floor = (home_desc_y(width, height) if home else height - 90 * s) / s - 12 - (18 if count > shown else 0)
+    gap = 78 if count <= VISIBLE_ROWS else 74 if count > shown else min(78, (floor - 54 - (172 if home else 215)) / 5)
+    top = round(min(250, floor - 54 - (shown - 1) * gap) * s)
+    step = round(gap * s)
     left, right = round(70 * s), round(760 * s)
-    for n, i in enumerate(range(first, min(count, first + VISIBLE_ROWS))):
+    for n, i in enumerate(range(first, min(count, first + shown))):
         y = top + n * step
         rows.append((i, (left, y - round(10 * s), right, y + round(54 * s))))
     return rows
@@ -212,15 +232,42 @@ class Theme:
     def __init__(self, folder: Path | None):
         self.folder = folder
         self.frames: list[Path] = []
-        self.intro: list[Path] = []   # заставка при включении: intro/*.jpg (INTRO_FPS) + intro.wav
+        self.intro: list[Path] = []       # заставка при включении: intro/*.jpg (INTRO_FPS) + intro.wav
+        self.intro_wide: list[Path] = []  # она же для ультрашироких экранов
+        self.intros: dict[str, Path] = {}  # заставки игр: имя (без учёта регистра) → папка
         self.logo = None
         if folder is not None and folder.is_dir():
             self.frames = sorted((folder / "bg").glob("*.jpg"))
             self.intro = sorted((folder / "intro").glob("*.jpg"))
+            self.intro_wide = sorted((folder / "intro_wide").glob("*.jpg"))
+            if (folder / "intros").is_dir():
+                self.intros = {p.name.lower(): p for p in sorted((folder / "intros").iterdir()) if p.is_dir()}
             logo = folder / "logo.png"
             if logo.is_file():
                 self.logo = logo
         log.info("Оформление: кадров фона %d, логотип %s", len(self.frames), "есть" if self.logo else "нет")
+
+    def intro_for(self, width: int, height: int) -> list[Path]:
+        """Кадры заставки для такого экрана: на ультрашироком обычные пришлось бы обрезать сверху и снизу."""
+        wide = self._is_wide(width, height)
+        return (self.intro_wide or self.intro) if wide else (self.intro or self.intro_wide)
+
+    @staticmethod
+    def _is_wide(width: int, height: int) -> bool:
+        return height > 0 and width / height >= WIDE_ASPECT
+
+    def intro_clip(self, width: int, height: int, names: Iterable[str] = ()) -> tuple[list[Path], Path | None]:
+        """Кадры и звук заставки. names — чья она: метка диска, id игры, сборник (подходит первое, что нашлось).
+        Своей нет или она скопировалась не вся — играет обычная."""
+        game = next((self.intros[n.lower()] for n in names if n.lower() in self.intros), None)
+        if game is not None:
+            for part in ("wide", "hd") if self._is_wide(width, height) else ("hd", "wide"):
+                frames = sorted((game / part).glob("*.jpg"))
+                if frames and frames[-1].stem == f"{len(frames) - 1:03d}":  # номера без пропусков
+                    sound = game / "intro.wav"
+                    return frames, sound if sound.is_file() else None
+            log.warning("Заставка %s неполная — играет обычная", game.name)
+        return self.intro_for(width, height), self.sound("intro")
 
     def sound(self, name: str) -> Path | None:
         if self.folder is None:
@@ -316,11 +363,36 @@ class DibImage:
         self.dc = gdi32.CreateCompatibleDC(None)
         bits = ctypes.c_void_p()
         self.bitmap = dib_section(self.dc, width, height, bits)
+        self.bits = bits.value  # память картинки: сюда же распаковывает WIC
+        self.parts: list[tuple[int, int, int, int]] | None = None  # непустые места (trim); None — вся картинка
         self._old = gdi32.SelectObject(self.dc, self.bitmap)
         self.gp = gdip.Image.over_memory(width, height, width * 4, bits.value)
 
     def size(self) -> tuple[int, int]:
         return self.width, self.height
+
+    def trim(self, band: int = 24) -> None:
+        """Запомнить, где в картинке что-то нарисовано. Слой меню почти весь прозрачный, а на широком экране
+        это 5 миллионов точек: если накладывать и пустоту, меню не успевает за 60 кадрами в секунду."""
+        gdi32.GdiFlush()
+        stride = self.width * 4
+        parts: list[tuple[int, int, int, int]] = []
+        for top in range(0, self.height, band):
+            bottom = min(self.height, top + band)
+            left, right = self.width, 0
+            for y in range(top, bottom):
+                line = ctypes.string_at(self.bits + y * stride, stride)
+                end = len(line.rstrip(b"\0"))
+                if end:
+                    right = max(right, (end + 3) // 4)
+                    left = min(left, (stride - len(line.lstrip(b"\0"))) // 4)
+            if not right:
+                continue
+            if parts and parts[-1][3] == top and abs(parts[-1][0] - left) + abs(parts[-1][2] - right) < 200:
+                last = parts.pop()  # соседние полосы почти одной ширины — одним куском
+                left, top, right = min(left, last[0]), last[1], max(right, last[2])
+            parts.append((left, top, right, bottom))
+        self.parts = parts
 
     def close(self) -> None:
         if self.gp is not None:
@@ -335,8 +407,11 @@ def alpha_blend(dst_dc, x: int, y: int, src: DibImage, alpha: float) -> None:
     """Наложить картинку с прозрачностью (её собственной и общей alpha) — средствами GDI."""
     a = round(255 * max(0.0, min(1.0, alpha)))
     if a:
-        msimg32.AlphaBlend(dst_dc, x, y, src.width, src.height, src.dc, 0, 0, src.width, src.height,
-                           BLENDFUNCTION(AC_SRC_OVER, 0, a, AC_SRC_ALPHA))
+        blend = BLENDFUNCTION(AC_SRC_OVER, 0, a, AC_SRC_ALPHA)
+        parts = [(0, 0, src.width, src.height)] if src.parts is None else src.parts
+        for left, top, right, bottom in parts:
+            w, h = right - left, bottom - top
+            msimg32.AlphaBlend(dst_dc, x + left, y + top, w, h, src.dc, left, top, w, h, blend)
 
 
 class BLENDFUNCTION(ctypes.Structure):
@@ -377,7 +452,7 @@ class FrameDecoder:
     def __init__(self, frames: list[Path], fps: float = ANIM_FPS):
         self.frames = frames
         self.fps = fps
-        self.started = time.monotonic()
+        self.started = clock()
         self._lock = threading.Lock()
         self._size = (0, 0)
         self._slots: list[gdip.Image] = []
@@ -390,9 +465,10 @@ class FrameDecoder:
         self._stop = False
         self._threads: list[threading.Thread] = []
         self._local = threading.local()
+        self._wic_errors = 0
 
     def index(self, now: float) -> int:
-        return int((now - self.started) * self.fps) % len(self.frames)
+        return math.floor((now - self.started) * self.fps) % len(self.frames)
 
     def _ahead(self, a: int, b: int) -> int:
         """Насколько кадр b впереди кадра a по кругу (0 … n-1)."""
@@ -405,9 +481,33 @@ class FrameDecoder:
                 thread.start()
                 self._threads.append(thread)
 
-    def stop(self) -> None:
+    def stop(self, free: bool = False) -> None:
+        """free — вернуть и память: кадры ультраширокого экрана занимают больше 200 МБ."""
         self._stop = True
         self._wake.set()
+        if free:
+            threading.Thread(target=self._free, name="decoder-free", daemon=True).start()
+
+    def _free(self) -> None:
+        for thread in self._threads:
+            thread.join(3.0)
+            if thread.is_alive():
+                return  # поток ещё пишет в ячейку — не трогаем
+        for _ in range(200):
+            with self._lock:
+                self._ready.clear()
+                if self._busy is None:  # отрисовка закончила копировать последний кадр
+                    slots, self._slots = self._slots, []
+                    break
+            time.sleep(0.01)
+        else:
+            return
+        for image in slots:
+            image.close()
+
+    @property
+    def active(self) -> bool:
+        return self._active
 
     def activate(self, on: bool, size: tuple[int, int] = (0, 0)) -> None:
         with self._lock:
@@ -418,6 +518,14 @@ class FrameDecoder:
                 self._shown = None
         if on:
             self._wake.set()
+
+    def restart(self, started: float, size: tuple[int, int]) -> None:
+        """В момент started начать с первого кадра, а распаковывать его — уже сейчас."""
+        with self._lock:
+            self.started = started
+            self._ready.clear()
+            self._shown = None  # иначе первый кадр сочли бы «раньше уже показанного»
+        self.activate(True, size)
 
     def get(self, now: float) -> gdip.Image | None:
         """Кадр для момента now. Вернуть через release()."""
@@ -461,6 +569,17 @@ class FrameDecoder:
             except Exception:
                 log.exception("Декодер фона")
                 time.sleep(0.5)
+        raw = getattr(self._local, "raw", None)
+        if raw is not None:
+            raw.close()
+        wic.close_thread()
+
+    def _upcoming(self, current: int) -> list[int]:
+        """Какие кадры держать наготове, когда на экране кадр current."""
+        return [(current + k) % len(self.frames) for k in range(self.SLOTS - 2)]
+
+    def _data(self, target: int) -> bytes:
+        return self.frames[target].read_bytes()
 
     def _claim(self, size: tuple[int, int]) -> tuple[int, int] | None:
         """Выбрать кадр, который распаковать следующим, и свободную ячейку для него."""
@@ -474,9 +593,9 @@ class FrameDecoder:
                 self._ready.clear()
                 self._shown = None
             n = len(self.frames)
-            current = self.index(time.monotonic())
-            target = next(((current + k) % n for k in range(self.SLOTS - 2)
-                           if (current + k) % n not in self._ready and (current + k) % n not in self._working), None)
+            current = self.index(clock())
+            target = next((f for f in self._upcoming(current)
+                           if f not in self._ready and f not in self._working), None)
             if target is None:
                 return None
             # ячейку освобождаем от самого старого кадра, не трогая рисуемый и показанный
@@ -510,37 +629,118 @@ class FrameDecoder:
             return False
         target, slot = claim
         try:
-            source = gdip.Image.load(self.frames[target])
-            if source is None:
+            if not self._unpack(target, self._slots[slot]):
                 return False
-            try:
-                iw, ih = source.size()
-                w, h = size
-                k = max(w / iw, h / ih)  # «заполнить» экран без полос, лишнее уходит за края
-                dw, dh = round(iw * k), round(ih * k)
-                if (dw, dh) == (iw, ih):
-                    with gdip.Graphics.on_image(self._slots[slot].gp) as g:
-                        g.copy_mode(True)
-                        g.image(source, (w - dw) // 2, (h - dh) // 2, dw, dh, fast=True)  # 1:1 — просто копия
-                else:
-                    # экран другого размера (у дяди ультраширокий): растягиваем со сглаживанием через GDI —
-                    # без него рёбра кубиков дрожат, а сглаживание GDI+ втрое медленнее
-                    raw = self._raw_buffer(iw, ih)
-                    with gdip.Graphics.on_image(raw.gp) as g:
-                        g.copy_mode(True)
-                        g.image(source, 0, 0, iw, ih, fast=True)
-                    dc = self._slots[slot].dc
-                    gdi32.SetStretchBltMode(dc, HALFTONE)
-                    gdi32.SetBrushOrgEx(dc, 0, 0, None)
-                    gdi32.StretchBlt(dc, (w - dw) // 2, (h - dh) // 2, dw, dh, raw.dc, 0, 0, iw, ih, SRCCOPY)
-            finally:
-                source.close()
             with self._lock:
                 self._ready[target] = slot
             return True
         finally:
             with self._lock:
                 self._working.pop(target, None)
+
+    def _unpack(self, target: int, image: DibImage) -> bool:
+        """Распаковать кадр в ячейку. WIC — потоки не ждут ни друг друга, ни отрисовку меню; не вышло — GDI+."""
+        if self._wic_errors < 3:
+            try:
+                with wic.open_image(self._data(target)) as jpeg:
+                    jpeg.read(image.bits, *image.size())
+                self._wic_errors = 0
+                return True
+            except OSError as exc:
+                self._wic_errors += 1
+                log.warning("Кадр %s: WIC не распаковал (%s), пробую GDI+", self.frames[target].name, exc)
+        source = gdip.Image.load(self.frames[target])
+        if source is None:
+            return False
+        try:
+            iw, ih = source.size()
+            raw = image if (iw, ih) == image.size() else self._raw_buffer(iw, ih)
+            with gdip.Graphics.on_image(raw.gp) as g:
+                g.copy_mode(True)
+                g.image(source, 0, 0, iw, ih, fast=True)  # 1:1 — просто копия
+            if raw is not image:
+                self._cover(raw, image)
+        finally:
+            source.close()
+        return True
+
+    @staticmethod
+    def _cover(raw: DibImage, image: DibImage) -> None:
+        """Заполнить экран другого размера без полос (лишнее уходит за края). Растягиваем со сглаживанием
+        через GDI: без него рёбра кубиков дрожат, а сглаживание GDI+ втрое медленнее."""
+        iw, ih = raw.size()
+        w, h = image.size()
+        k = max(w / iw, h / ih)
+        dw, dh = round(iw * k), round(ih * k)
+        gdi32.SetStretchBltMode(image.dc, HALFTONE)
+        gdi32.SetBrushOrgEx(image.dc, 0, 0, None)
+        gdi32.StretchBlt(image.dc, (w - dw) // 2, (h - dh) // 2, dw, dh, raw.dc, 0, 0, iw, ih, SRCCOPY)
+
+
+class IntroDecoder(FrameDecoder):
+    """Кадры заставки при включении: идут один раз, по 60 в секунду.
+
+    Файлы читает в память отдельный поток, на несколько секунд вперёд: накопитель на USB 2.0 отдаёт их
+    с небольшим запасом, и если в этот миг его займёт кто-то ещё, картинка не должна дёрнуться.
+    """
+
+    SLOTS = 12
+    WORKERS = 4
+    READ_AHEAD = 240  # кадров в памяти наперёд — четыре секунды
+
+    def __init__(self, frames: list[Path], fps: float = INTRO_FPS):
+        super().__init__(frames, fps)
+        self.started = math.inf  # пока не началась — ждём на первом кадре
+        self._files: dict[int, bytes] = {}
+        self._read = 0  # сколько файлов уже прочитано
+
+    @property
+    def end(self) -> float:
+        """Когда заставка кончится."""
+        return self.started + len(self.frames) / self.fps
+
+    def index(self, now: float) -> int:
+        if now <= self.started:
+            return 0
+        return min(len(self.frames) - 1, int((now - self.started) * self.fps))
+
+    def start(self) -> None:
+        if self.frames and not self._threads:
+            super().start()
+            thread = threading.Thread(target=self._read_files, name="intro-files", daemon=True)
+            thread.start()
+            self._threads.append(thread)
+
+    def warmed(self) -> bool:
+        """Хватает ли запаса, чтобы начать: распакованы первые кадры и прочитана хотя бы секунда вперёд."""
+        n = len(self.frames)
+        return len(self._ready) >= min(n, self.SLOTS - 2) and self._read >= min(n, round(self.fps))
+
+    def _upcoming(self, current: int) -> list[int]:
+        return list(range(current, min(len(self.frames), current + self.SLOTS - 2)))
+
+    def _read_files(self) -> None:
+        for k, path in enumerate(self.frames):
+            while not self._stop and k > self.index(clock()) + self.READ_AHEAD:
+                time.sleep(0.02)
+            if self._stop:
+                return
+            if k >= self.index(clock()):  # иначе не успели: этот кадр уже не покажут
+                try:
+                    self._files[k] = path.read_bytes()
+                except OSError as exc:
+                    log.warning("Кадр заставки %s не прочитан: %s", path.name, exc)
+            self._read = k + 1
+
+    def _data(self, target: int) -> bytes:
+        for old in list(self._files):
+            if old < target - self.SLOTS:
+                self._files.pop(old, None)  # пропущенные кадры больше не нужны
+        return self._files.pop(target, None) or super()._data(target)
+
+    def _free(self) -> None:
+        super()._free()
+        self._files.clear()
 
 
 # --- слои -------------------------------------------------------------------
@@ -567,6 +767,12 @@ class Screen:
     def is_page(self) -> bool:
         return bool(self.state.get("page"))
 
+    @property
+    def is_dimmed(self) -> bool:
+        """Фон под страницей книжки чуть темнее, чем под меню. У снимка экрана затемнение своё, вместе с ним,
+        а «Управление» выглядит как меню."""
+        return self.is_page and self.state["page"].get("kind") not in ("photo", "controls")
+
     def close(self) -> None:
         if self.layer is not None:
             self.layer.close()
@@ -579,14 +785,21 @@ class Painter:
     def __init__(self, theme: Theme):
         self.theme = theme
         self._logo = None
-        self._started = time.monotonic()
+        self._started = clock()
         self._fit_cache: dict[tuple, float] = {}
-        self._chrome: DibImage | None = None
+        self._chrome: dict[bool | str, DibImage] = {}  # общий слой: под меню и под страницами книжки (темнее)
         self._chrome_lock = threading.Lock()
         self.music = lambda: None  # → music.Music.now_playing(): что играет (для карточек)
         self.status = lambda: None  # → {"time": "21:40", "pads": [(игрок, заряд 0…3 или None)]}
         self.saver_k = 0.0  # заставка простоя: 0 — нет, 1 — полностью (меню погасло)
+        self.chrome_k: float | None = None  # логотип и затемнение: 0 — нет, 1 — видны; None — окно открывается
+        self.status_k = 0.0                 # то же для строки состояния (часы, геймпады)
+        self.dim_k = 0.0                    # затемнение под страницей книжки: 0 — меню, 1 — страница
         self.pressed: tuple[str, float] | None = None  # (значок кнопки, когда нажата) — для вспышки отклика
+        self.covers = None  # → covers.Covers: коробка игры справа от списка
+        self.player = None  # → player_view.PlayerView: плеер с диском и эквалайзером; None — простая карточка
+        self.pad = None     # → gamepad.PadState: что нажато сейчас — для страницы «Управление»
+        self._pad_picture = controls.PadPicture()
         self._covers: dict[tuple, object] = {}
 
     def _fit(self, g, text: str, names, size: float, max_width: float):
@@ -610,7 +823,7 @@ class Painter:
 
     def paint(self, hdc, width: int, height: int, state: dict, now: float | None = None) -> None:
         """Нарисовать один экран целиком, без переходов (картинки для проверки)."""
-        now = time.monotonic() if now is None else now
+        now = clock() if now is None else now
         screen = Screen(state, since=now - 10)
         with gdip.Graphics(hdc) as g:
             self.background(g, width, height, None)
@@ -623,7 +836,7 @@ class Painter:
             g.blit(frame)
             g.copy_mode(False)
             return
-        index = int((time.monotonic() - self._started) * ANIM_FPS) % len(self.theme.frames) if self.theme.frames else -1
+        index = int((clock() - self._started) * ANIM_FPS) % len(self.theme.frames) if self.theme.frames else -1
         image = gdip.Image.load(self.theme.frames[index]) if index >= 0 else None
         if image is None:
             g.gradient_rect(0, 0, width, height, BG_TOP, BG_BOTTOM, horizontal=False)
@@ -660,6 +873,9 @@ class Painter:
         """Слои экранов поверх фона — целиком через GDI+ (для картинок-проверок)."""
         plan = self.plan(screens, now, scale(width, height))
         g.blit(self.chrome(width, height).gp, 0, 0, self.chrome_alpha(plan))
+        dim = min(1.0, sum(alpha for screen, alpha, _dx in plan if screen.is_dimmed))
+        if dim > 0.001:
+            g.fill_rect(_mul_alpha(PAGE_DIM, dim), 0, 0, width, height)
         for screen, alpha, dx in plan:
             with screen.lock:
                 self._ensure_layer(screen, width, height)
@@ -669,10 +885,27 @@ class Painter:
     def compose_fast(self, dc, width: int, height: int, screens: list[Screen], now: float, dt: float) -> None:
         """То же для окна: слои накладываются через GDI (без блокировки GDI+), сверху — мелкие подвижные части."""
         saver = self.saver_k
-        plan = [(sc, a * (1 - saver), dx) for sc, a, dx in self.plan(screens, now, scale(width, height))]
+        playing = self._now_playing()
+        listed = self._follow_player(screens[-1], playing, dt)  # плеер на весь экран — его список гаснет
+        plan = [(sc, a * (1 - saver) * (listed if sc.state.get("player") else 1.0), dx)
+                for sc, a, dx in self.plan(screens, now, scale(width, height))]
         plan = [item for item in plan if item[1] > 0.001]
-        if plan:
-            alpha_blend(dc, 0, 0, self.chrome(width, height), self.chrome_alpha(plan))
+        self._follow_chrome(screens[-1], dt)
+        chrome = ease(self.chrome_k or 0.0) * (1 - saver)
+        if chrome > 0.001:
+            # затемнение страниц — в одном слое с общим: накладывать на широкий экран два слоя целиком долго
+            dim = ease(self.dim_k)
+            wide = self.player.wide_k if self.player is not None else 0.0
+            if wide < 0.999:
+                alpha_blend(dc, 0, 0, self.chrome(width, height, dimmed=dim > 0.999), chrome * (1 - wide))
+            if wide > 0.001:  # плеер на весь экран: списка нет, и затемнять под него незачем — только логотип
+                alpha_blend(dc, 0, 0, self.chrome(width, height, bare=True), chrome)
+            if 0.001 < dim <= 0.999:  # страница только открывается или закрывается
+                with gdip.Graphics(dc) as g:
+                    g.fill_rect(_mul_alpha(PAGE_DIM, dim * chrome), 0, 0, width, height)
+        if self.covers is not None:
+            self.covers.draw(dc, width, height, screens[-1].state, now, 1 - saver)
+        self._player_part("back", dc, width, height, playing, now, 1 - saver)
         for screen, alpha, dx in plan:
             with screen.lock:
                 self._ensure_layer(screen, width, height)
@@ -680,9 +913,10 @@ class Painter:
         with gdip.Graphics(dc) as g:
             for screen, alpha, dx in plan:
                 self._live(g, width, height, screen, now, alpha, dx, dt)
+            self._status_bar(g, width, scale(width, height), ease(self.status_k) * (1 - saver))
+            self._player_part("front", g, width, height, playing, now, 1 - saver)
             if plan:
-                self._status_bar(g, width, scale(width, height), self.chrome_alpha(plan))
-                self._music(g, width, height, plan, now)
+                self._music(g, width, height, plan, now, playing)
             if saver > 0.001:
                 self._screensaver(g, width, height, now, saver)
 
@@ -723,22 +957,46 @@ class Painter:
 
     def compose_music(self, g, width, height, screens, now) -> None:
         """Только карточки музыки (для картинок-проверок)."""
-        self._music(g, width, height, self.plan(screens, now, scale(width, height)), now)
+        self._music(g, width, height, self.plan(screens, now, scale(width, height)), now, self._now_playing())
 
     # --- музыка: карточка в плеере и выезжающая «Сейчас играет» ---------------
 
-    def _music(self, g, width, height, plan, now) -> None:
+    def _now_playing(self) -> dict | None:
         try:
-            info = self.music()
+            return self.music()
         except Exception:
+            return None
+
+    def _follow_player(self, newest: Screen, info: dict | None, dt: float) -> float:
+        """Новый плеер шагает к тому, что на экране; возвращает, насколько виден его список."""
+        if self.player is None:
+            return 1.0
+        self.player.follow(bool(newest.state.get("player")) and info is not None,
+                           info is not None and not info.get("paused"), dt)
+        return self.player.list_k
+
+    def _player_part(self, part: str, *args) -> None:
+        """Новый плеер рисует себя сам. Ошибка в нём меню не мешает: до перезапуска остаётся простая карточка."""
+        if self.player is None:
             return
+        try:
+            getattr(self.player, part)(*args)
+        except Exception:
+            log.exception("Плеер: дальше — простая карточка")
+            broken, self.player = self.player, None
+            broken.close()
+
+    def _music(self, g, width, height, plan, now, info: dict | None) -> None:
         if not info:
             return
         s = scale(width, height)
-        in_player = [(alpha, dx) for screen, alpha, dx in plan if screen.state.get("player")]
-        for alpha, dx in in_player:
-            self._player_card(g, s, info, alpha, dx)
-        shown = min(1.0, sum(alpha for alpha, _dx in in_player))
+        if self.player is None:
+            in_player = [(alpha, dx) for screen, alpha, dx in plan if screen.state.get("player")]
+            for alpha, dx in in_player:
+                self._player_card(g, s, info, alpha, dx)
+            shown = min(1.0, sum(alpha for alpha, _dx in in_player))
+        else:
+            shown = self.player.k
         t = now - info.get("announce", 0.0)
         if 0 <= t < TOAST_TIME:
             # выезд и отъезд — только по времени; открыли плеер — плашка гаснет на месте, а не дёргается вбок
@@ -838,7 +1096,7 @@ class Painter:
         ty = y + size + 18 * s
         g.text(info["title"], self._fit(g, info["title"], SEMILIGHT, 30 * s, w), a(TEXT), x, ty, w, 40 * s)
         g.text(info.get("album", ""), g.font(LIGHT, 22 * s), a(HINT_COLOR), x, ty + 40 * s, w, 30 * s)
-        now = time.monotonic()
+        now = clock()
         since = now - info.get("seek_at", 0.0)
         pulse = max(0.0, 1 - since / SEEK_FLASH) if info.get("seek_total") else 0.0
         self._progress(g, a, x, ty + 84 * s, w, max(3.0, 5 * s), info, knob=6 * s, pulse=pulse)
@@ -875,7 +1133,15 @@ class Painter:
         if cover is not None:
             g.blit(cover, round(x + 12 * s), round(y + 12 * s), k)
         tx, tw = x + 12 * s + size + 16 * s, w - size - 52 * s
-        g.text("Сейчас играет", g.font(LIGHT, 16 * s), a(HINT_COLOR), tx, y + 10 * s, tw, 22 * s)
+        g.text("Пауза" if info.get("paused") else "Сейчас играет", g.font(LIGHT, 16 * s), a(HINT_COLOR), tx, y + 10 * s,
+               tw, 22 * s)
+        sound = info.get("sound")
+        if sound is not None and not info.get("paused"):  # крошечный эквалайзер в углу плашки
+            levels = sound.levels(info["elapsed"])
+            for i in range(5):
+                part = levels[i * len(levels) // 5:(i + 1) * len(levels) // 5]
+                bar = max(2, round(15 * s * sum(part) / len(part)))
+                g.fill_rect(a(TEXT), round(x + w - (40 - i * 6) * s), round(y + 28 * s) - bar, max(2, round(3.5 * s)), bar)
         g.text(info["title"], self._fit(g, info["title"], SEMILIGHT, 24 * s, tw), a(TEXT), tx, y + 30 * s, tw, 32 * s)
         g.text(info.get("album", ""), g.font(LIGHT, 16 * s), a(HINT_COLOR), tx, y + 60 * s, tw, 22 * s)
         self._progress(g, a, tx, y + h - 14 * s, tw, max(2.0, 3 * s), info)
@@ -884,6 +1150,10 @@ class Painter:
 
     def prepare(self, screen: Screen, width: int, height: int) -> None:
         """Нарисовать неподвижный слой заранее (в потоке, который меняет экран), чтобы переход не дёргался."""
+        if screen.is_dimmed:
+            self.chrome(width, height, dimmed=True)
+        if screen.state.get("player") and self.player is not None:
+            self.chrome(width, height, bare=True)
         with screen.lock:
             self._ensure_layer(screen, width, height)
 
@@ -905,6 +1175,7 @@ class Painter:
                 self._page_layer(g, width, height, screen.state)
             else:
                 self._loading_layer(g, width, height, screen.state)
+        screen.layer.trim()
 
     @staticmethod
     def _layer_key(state: dict):
@@ -914,11 +1185,11 @@ class Painter:
         return (state.get("title"), state.get("subtitle"), items, scroll_first(len(items), state.get("selected", 0)),
                 tuple(map(tuple, state.get("hints") or ())), page, state.get("pos"), state.get("note"))
 
-    def _chrome_layer(self, g, width, height) -> None:
+    def _chrome_layer(self, g, width, height, bare: bool = False) -> None:
         """Общее для всех меню и неподвижное при переходах: затемнение слева и логотип."""
         s = scale(width, height)
-        # затемнение слева, чтобы пункты читались поверх кубиков
-        g.gradient_rect(0, 0, round(width * 0.64), height, argb(150, 2, 6, 18), argb(0, 2, 6, 18))
+        if not bare:  # затемнение слева, чтобы пункты читались поверх кубиков
+            g.gradient_rect(0, 0, round(width * 0.64), height, argb(150, 2, 6, 18), argb(0, 2, 6, 18))
         logo = self._logo_image()
         if logo is not None:
             lw, lh = logo.size()
@@ -927,20 +1198,45 @@ class Painter:
         else:
             g.text(APP_NAME, g.font(SEMILIGHT, 36 * s), TEXT, 80 * s, 50 * s, 600 * s, 50 * s)
 
-    def chrome(self, width: int, height: int) -> DibImage:
+    def chrome(self, width: int, height: int, dimmed: bool = False, bare: bool = False) -> DibImage:
+        """Общий слой. dimmed — ещё и с затемнением страниц, bare — один логотип."""
+        key = "bare" if bare else dimmed
         with self._chrome_lock:
-            if self._chrome is None or self._chrome.size() != (width, height):
-                if self._chrome is not None:
-                    self._chrome.close()
-                self._chrome = DibImage(width, height)
-                with gdip.Graphics.on_image(self._chrome.gp) as g:
+            layer = self._chrome.get(key)
+            if layer is None or layer.size() != (width, height):
+                if layer is not None:
+                    layer.close()
+                layer = self._chrome[key] = DibImage(width, height)
+                with gdip.Graphics.on_image(layer.gp) as g:
                     g.clear(0)
-                    self._chrome_layer(g, width, height)
-            return self._chrome
+                    self._chrome_layer(g, width, height, bare)
+                    if dimmed:
+                        g.fill_rect(PAGE_DIM, 0, 0, width, height)
+                layer.trim()
+            return layer
+
+    def _follow_chrome(self, newest: Screen, dt: float) -> None:
+        """Логотип, затемнение и часы стоят на месте, пока одно меню сменяет другое; гаснут в «Загрузке».
+
+        Считать их видимость по самим меню нельзя: старое успевает погаснуть раньше, чем проступит новое,
+        и логотип мигал бы при каждом переходе."""
+        if newest.state.get("intro"):
+            return  # заставка только что кончилась, меню появится в следующем кадре
+        target = 1.0 if newest.is_menu or newest.is_page else 0.0
+        dim = 1.0 if newest.is_dimmed else 0.0
+        if self.chrome_k is None:
+            self.chrome_k = self.status_k = target  # окно только открывается: оно проявится целиком
+            self.dim_k = dim
+            return
+        way = dt / CROSSFADE
+        self.dim_k = min(dim, self.dim_k + way) if dim else max(dim, self.dim_k - way)
+        step = dt / CHROME_FADE
+        self.chrome_k = min(target, self.chrome_k + step) if target else max(target, self.chrome_k - step)
+        self.status_k = min(target, self.status_k + step) if target else max(target, self.status_k - step)
 
     @staticmethod
     def chrome_alpha(plan) -> float:
-        """Общий слой виден настолько, насколько на экране меню (при переходе в «Загрузку» — гаснет)."""
+        """Общий слой на картинке-проверке: есть меню — есть и он."""
         return min(1.0, sum(alpha for screen, alpha, _dx in plan if screen.is_menu or screen.is_page))
 
     @staticmethod
@@ -965,11 +1261,11 @@ class Painter:
             arrow = max(1.5, 2 * s)
             cx = (rows[0][1][0] + rows[0][1][2]) / 2
             if rows[0][0] > 0:
-                y = rows[0][1][1] - 18 * s
+                y = rows[0][1][1] - 14 * s
                 g.line(HINT_COLOR, cx - 12 * s, y + 6 * s, cx, y - 6 * s, arrow)
                 g.line(HINT_COLOR, cx, y - 6 * s, cx + 12 * s, y + 6 * s, arrow)
             if rows[-1][0] < len(items) - 1:
-                y = rows[-1][1][3] + 18 * s
+                y = rows[-1][1][3] + 14 * s
                 g.line(HINT_COLOR, cx - 12 * s, y - 6 * s, cx, y + 6 * s, arrow)
                 g.line(HINT_COLOR, cx, y + 6 * s, cx + 12 * s, y - 6 * s, arrow)
         if state.get("note"):
@@ -1116,7 +1412,6 @@ class Painter:
         """Страница книжки (reader.py): глава слева, картинки справа, номер страницы внизу."""
         s = scale(width, height)
         page = state["page"]
-        g.fill_rect(argb(70, 0, 0, 0), 0, 0, width, height)
         kind = page.get("kind")
         if kind == "cover":
             g.text(page.get("title", ""), g.font(SEMILIGHT, 72 * s), TEXT, 80 * s, 250 * s, width - 160 * s, 90 * s)
@@ -1126,6 +1421,8 @@ class Painter:
             self._photo(g, width, height, s, page)
         elif kind == "grid":
             self._grid(g, width, height, s, page)
+        elif kind == "controls":
+            controls.draw_page(g, width, height, s, page, self._pad_picture, self._logo_image())
         elif kind == "numbers":
             g.text(page.get("title", ""), g.font(LIGHT, 40 * s), TEXT, reader.TEXT_X * s, reader.HEAD_Y * s,
                    width, reader.HEAD_H * s)
@@ -1155,6 +1452,7 @@ class Painter:
         """Снимок экрана из галереи: почти на весь экран (по центру, с сохранением пропорций), подпись под ним."""
         top, bottom = 104 * s, height - 150 * s
         left, right = 80 * s, width - 80 * s
+        g.fill_rect(PAGE_DIM, 0, 0, width, height)
         g.fill_rect(argb(150, 0, 0, 0), 0, 0, width, height)
         image = gdip.Image.load(page.get("path", ""))
         h = 0.0
@@ -1294,8 +1592,14 @@ class Painter:
             self._description(g, width, height, s, screen, now, alpha, dx)
             return
         if screen.is_page:
+            if state["page"].get("kind") == "controls":
+                self._pad_picture.follow(self.pad, dt)
+                cx, cy, k = controls.place(width, height, s)
+                self._pad_picture.live(g, cx + dx, cy, k, alpha)
             self._press_feedback(g, width, height, s, screen, now, alpha, dx)
             return
+        if state.get("intro"):
+            return  # у заставки ничего своего поверх фона нет
         note = state.get("subtitle") or ""
         if not note or note.startswith("Загрузка"):
             left, top, right, bottom = loading_panel(width, height)
@@ -1328,16 +1632,26 @@ class Splash:
         self._wndproc = winapi.WNDPROC(self._window_proc)
         self.theme = Theme(theme_folder)
         self.muted = False  # звуки меню выключены в настройках
-        self._intro: FrameDecoder | None = None  # идёт заставка при включении
-        self._intro_end = 0.0
-        self._intro_hiding = False
+        self._intro: IntroDecoder | None = None  # идёт заставка при включении
+        self._intro_sound: waveout.WaveOut | None = None
+        self._intro_hiding = False  # заставка подошла к концу: меню уже позвали
+        self._intro_over: float | None = None  # заставку включили из меню в этот момент: оно в ней растворяется
         self._intro_then = None
+        self._shown = False  # в окне уже есть картинка (пока новой нет, остаётся прежняя)
         self._blocking = False  # мышь и клавиатура сейчас перехватываются
         self._saver_on = False   # заставка простоя
         self._saver_since = 0.0
         self.volume = 1.0   # громкость звуков меню — та же, что у игр (0…1)
         self._sounds: dict = {}
         self._painter = Painter(self.theme)
+        from .covers import Covers  # не наверху файла: covers сам берёт отсюда рисование и распаковку
+        self._covers = self._painter.covers = Covers(theme_folder / "covers" if theme_folder else None)
+        if theme_folder is not None and (theme_folder / "player" / "albums" / "covers.json").is_file():
+            try:
+                from .player_view import PlayerView
+                self._painter.player = PlayerView(self._painter, theme_folder / "player")
+            except Exception:
+                log.exception("Плеер: остаётся простая карточка")
         # фон — 30 кадров/с (каждый второй из 60): ровно и без рывков, а меню и переходы — 60 кадров/с
         self._decoder = FrameDecoder(self.theme.frames[::ANIM_FPS // BG_FPS], fps=BG_FPS)
         self._lock = threading.Lock()
@@ -1377,32 +1691,69 @@ class Splash:
 
     # --- можно вызывать из любого потока -----------------------------------
 
-    def play_intro(self, wait: float = 2.0, then=None) -> bool:
+    def play_intro(self, wait: float = 4.0, then=None, names: Iterable[str] = ()) -> bool:
         """Заставка при включении консоли (кадры theme/intro, звук theme/intro.wav). Вызывать не из
         главного потока: сначала ждёт, пока распакуются первые кадры. False — заставки нет.
-        then() — что сделать, когда заставка доиграла (например, открыть меню); без него окно гаснет."""
-        if not self.hwnd or not self.theme.intro:
+        then() — что сделать, когда заставка доиграла (например, открыть меню); без него окно гаснет.
+        names — чью заставку: имена игры или её диска (Theme.intro_clip); своей нет — играет обычная."""
+        size = user32.GetSystemMetrics(SM_CXSCREEN), user32.GetSystemMetrics(SM_CYSCREEN)
+        frames, wave_file = self.theme.intro_clip(*size, names)
+        if not self.hwnd or not frames:
             return False
-        width, height = user32.GetSystemMetrics(SM_CXSCREEN), user32.GetSystemMetrics(SM_CYSCREEN)
-        decoder = FrameDecoder(self.theme.intro, fps=INTRO_FPS)
-        decoder.start()
-        decoder.activate(True, (width, height))
-        deadline = time.monotonic() + wait
-        while time.monotonic() < deadline and len(decoder._ready) < FrameDecoder.SLOTS - 2:
+        intro = IntroDecoder(frames)
+        intro.start()
+        intro.activate(True, size)
+        sound = None if self.muted else self._intro_wave(wave_file)
+        # шрифты, логотип и слой меню — заранее: первый текст рисуется до полусекунды, а в конце заставки
+        # меню должно появиться сразу
+        warm = Screen({"items": [APP_NAME], "title": APP_NAME, "note": APP_NAME}, 0.0)
+        try:
+            self._painter.chrome(*size)
+            self._painter.prepare(warm, *size)
+        except Exception:
+            log.exception("Слой меню")
+        warm.close()
+        deadline = clock() + wait
+        while clock() < deadline and not intro.warmed():
             time.sleep(0.02)
-        log.info("Заставка при включении")
+        log.info("Заставка при включении: %s, %d кадров", frames[0].parent.relative_to(self.theme.folder).as_posix(),
+                 len(frames))
         self._set_state({"title": "", "subtitle": "", "items": [], "selected": 0, "intro": True})
+        if sound is not None and not sound.start():
+            sound = None
         with self._lock:
-            decoder.started = time.monotonic() + FADE_IN * 0.5
-            self._intro = decoder
-            self._intro_end = decoder.started + len(self.theme.intro) / INTRO_FPS
+            self._intro_sound = sound
+            intro.started = clock() + 0.02  # дальше картинка подстроится под часы звука
+            self._intro = intro
             self._intro_hiding = False
             self._intro_then = then
-        sound = self._sound("intro", self.volume)
-        if sound is not None and not self.muted:
-            winmm.PlaySoundW(ctypes.addressof(sound), None, SND_ASYNC | SND_NODEFAULT | SND_MEMORY)
+            self._intro_over = clock() if self._visible else None
+        self._decoder.activate(False)  # фон меню заставка включит сама, под конец
         user32.PostMessageW(self.hwnd, WM_SPLASH_SHOW, 1, 0)
         return True
+
+    def _intro_wave(self, path: Path | None) -> "waveout.WaveOut | None":
+        if path is None:
+            return None
+        try:
+            return waveout.WaveOut(scaled_wav(path.read_bytes(), self.volume))
+        except Exception:
+            log.exception("Звук заставки")
+            return None
+
+    def _follow_sound(self, intro: IntroDecoder, now: float) -> None:
+        """Подвести картинку к часам звука: удар на экране и удар в колонках — в один миг."""
+        sound = self._intro_sound
+        position = sound.position() if sound is not None else None
+        if not position or position > sound.length - 0.5:
+            return  # ещё не зазвучал или уже кончается
+        error = now - position - intro.started
+        if abs(error) > INTRO_SYNC:
+            self._intro_sound = None  # звуковая карта замолчала или отключилась — досмотрим без неё
+            threading.Thread(target=sound.stop, name="intro-sound", daemon=True).start()
+            log.warning("Звук заставки сбился на %.0f мс", error * 1000)
+        else:
+            intro.started += error * (0.2 if position < 0.8 else 0.03)
 
     def _block_input(self, on: bool) -> None:
         """Меню, книжка, заставка: мышь и клавиатура не уходят в окна под ними. Загрузка игры — пропускает."""
@@ -1420,9 +1771,22 @@ class Splash:
     def _stop_intro(self) -> None:
         with self._lock:
             intro, self._intro = self._intro, None
-        if intro is not None:
-            intro.stop()
-            winmm.PlaySoundW(None, None, 0)  # звук заставки — тоже
+            sound, self._intro_sound = self._intro_sound, None
+            finished, visible = self._intro_hiding, self._visible
+        if intro is None:
+            return
+        intro.stop(free=True)
+        # конец заставки — уже фон меню с логотипом: он остаётся на месте, часы и пункты проступают поверх
+        self._painter.chrome_k = 1.0 if finished else 0.0
+        self._painter.status_k = 0.0
+        if visible:
+            self._decoder.activate(True, self._size)
+        if sound is not None:
+            def quiet() -> None:
+                if finished:
+                    time.sleep(max(0.0, sound.length - (sound.position() or sound.length)))  # последний звон — дозвучит
+                sound.stop()
+            threading.Thread(target=quiet, name="intro-sound", daemon=True).start()
 
     def show(self, title: str, subtitle: str = "Загрузка…") -> None:
         if self.hwnd:
@@ -1431,12 +1795,14 @@ class Splash:
 
     def show_menu(self, title: str, items: list[str], selected: int, hint: str = "",
                   hints: list | None = None, note: str = "", player: bool = False,
-                  descriptions: list[str] | None = None) -> None:
+                  descriptions: list[str] | None = None, covers: list | None = None) -> None:
         """Меню (главное по RESET или выбор игры сборника). Пока оно открыто, окно само не прячется.
-        hints — подсказки кнопок внизу справа [(слово, значок)], note — строка внизу слева."""
+        hints — подсказки кнопок внизу справа [(слово, значок)], note — строка внизу слева,
+        covers — чья коробка справа у каждого пункта: имена картинок; None у пункта — как в set_covers()."""
         if self.hwnd:
             self._set_state({"title": title, "subtitle": hint, "items": list(items), "selected": selected,
-                             "hints": hints, "note": note, "player": player, "descriptions": descriptions})
+                             "hints": hints, "note": note, "player": player, "descriptions": descriptions,
+                             "covers": covers})
             user32.PostMessageW(self.hwnd, WM_SPLASH_SHOW, 1, 0)
 
     def show_page(self, page: dict, pos: str, direction: int = 1) -> None:
@@ -1465,9 +1831,25 @@ class Splash:
         if self._size != (0, 0):
             self._painter.prepare(screen, *self._size)
 
+    def show_pad(self, state) -> None:
+        """Что сейчас нажато на геймпадах (gamepad.PadState) — загорится на странице «Управление»."""
+        self._painter.pad = state
+
     def set_status(self, status) -> None:
         """status() → часы и геймпады для строки состояния вверху справа."""
         self._painter.status = status
+
+    def player_view(self, on: bool) -> bool:
+        """Плеер на весь экран («Сейчас играет») вместо списка треков. False — такого вида нет."""
+        player = self._painter.player
+        if player is None:
+            return False
+        player.on = on
+        return True
+
+    def set_covers(self, default) -> None:
+        """default() → чья коробка стоит справа на пунктах не про игру: диск в приводе или идущая игра."""
+        self._covers.default = default
 
     def set_music(self, now_playing) -> None:
         """now_playing() → что играет (music.Music.now_playing): для карточек плеера и «Сейчас играет»."""
@@ -1513,7 +1895,7 @@ class Splash:
         """Заставка простоя поверх меню: включить (меню плавно гаснет) или убрать (меню возвращается)."""
         with self._lock:
             if self._saver_on != on:
-                self._saver_on, self._saver_since = on, time.monotonic()
+                self._saver_on, self._saver_since = on, clock()
         log.info("Заставка простоя %s", "включена" if on else "убрана")
 
     @property
@@ -1538,7 +1920,7 @@ class Splash:
 
     def press(self, kind: str) -> None:
         """Нажали кнопку (значок: cross / circle / triangle / square / lr / r2) — вспышка отклика."""
-        self._painter.pressed = (kind, time.monotonic())
+        self._painter.pressed = (kind, clock())
 
     def play(self, name: str) -> None:
         if self.muted:
@@ -1570,8 +1952,6 @@ class Splash:
             self.hwnd = None
 
     def _set_state(self, state: dict) -> None:
-        if not state.get("intro"):
-            self._stop_intro()  # меню или загрузка игры — заставка уступает место
         screen = Screen(state, since=0.0)
         size = self._size if self._size != (0, 0) else \
             (user32.GetSystemMetrics(SM_CXSCREEN), user32.GetSystemMetrics(SM_CYSCREEN))
@@ -1579,9 +1959,11 @@ class Splash:
             self._painter.prepare(screen, *size)  # ~50 мс текста — здесь, а не посреди анимации
         except Exception:
             log.exception("Слой заставки")
+        if not state.get("intro"):
+            self._stop_intro()  # меню или загрузка игры — заставка уступает место, когда новый экран уже готов
         with self._lock:
             self._state = state
-            now = time.monotonic()
+            now = clock()
             if self._visible and self._fading_out_at is None and self._screens:
                 # быстрые нажатия: на экране только уходящий и новый, без «стопки» полупрозрачных меню
                 for old in self._screens[:-1]:
@@ -1596,6 +1978,7 @@ class Splash:
             else:
                 for old in self._screens:
                     old.close()
+                self._painter.chrome_k = None
                 screen.since = now - CROSSFADE
                 self._screens = [screen]  # окно появится целиком с этим экраном
 
@@ -1616,11 +1999,14 @@ class Splash:
                     return 0
                 with self._lock:
                     self._visible = True
-                    self._shown_at = time.monotonic()
+                    self._shown = False
+                    self._shown_at = clock()
+                    intro = self._intro
                 self._block_input(bool(wparam))
                 width, height = user32.GetSystemMetrics(SM_CXSCREEN), user32.GetSystemMetrics(SM_CYSCREEN)
                 self._size = (width, height)
-                self._decoder.activate(True, self._size)
+                if intro is None:  # фон меню во время заставки не нужен — его включит сама заставка под конец
+                    self._decoder.activate(True, self._size)
                 self._alpha = -1
                 user32.SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, width, height, SWP_NOACTIVATE | SWP_SHOWWINDOW)
                 self._wake.set()
@@ -1629,7 +2015,7 @@ class Splash:
                 user32.KillTimer(hwnd, TIMER_AUTOHIDE)
                 with self._lock:
                     if self._visible and self._fading_out_at is None:
-                        self._fading_out_at = time.monotonic()
+                        self._fading_out_at = clock()
                 return 0
             if msg == WM_SPLASH_GONE:
                 with self._lock:
@@ -1644,11 +2030,8 @@ class Splash:
                 self._block_input(False)
                 self._saver_on = False
                 self._painter.saver_k = 0.0
+                self._stop_intro()
                 self._decoder.activate(False)
-                with self._lock:
-                    intro, self._intro = self._intro, None
-                if intro is not None:
-                    intro.stop()
                 return 0
             if msg == WM_ERASEBKGND:
                 return 1  # фон рисует поток отрисовки — без мигания
@@ -1671,7 +2054,7 @@ class Splash:
 
     def _render_loop(self) -> None:
         buffer = None  # (dc, bitmap, old, w, h)
-        last = time.monotonic()
+        last = clock()
         period = 1 / RENDER_FPS
         next_at = last
         try:
@@ -1679,11 +2062,13 @@ class Splash:
                 with self._lock:
                     visible = self._visible
                 if not visible:
+                    self._covers.sleep()
+                    self._painter._player_part("sleep")
                     self._wake.wait(0.5)
                     self._wake.clear()
-                    last = next_at = time.monotonic()
+                    last = next_at = clock()
                     continue
-                now = time.monotonic()
+                now = clock()
                 dt, last = min(0.1, now - last), now
                 try:
                     buffer = self._render_frame(buffer, now, dt)
@@ -1693,12 +2078,19 @@ class Splash:
                 # Ровный шаг 1/60 с по часам. Ждать такта монитора (DwmFlush) хуже: кадр, который
                 # рисовался чуть дольше 16 мс, пропускал целый такт и показывался вдвое дольше.
                 next_at += period
-                pause = next_at - time.monotonic()
+                intro = self._intro
+                if intro is not None and intro.started < now:
+                    # кадр заставки берём ровно с середины его срока: тогда мелкие опоздания не дают
+                    # ни повторов, ни пропусков (иначе полёт камеры заметно подёргивается)
+                    next_at -= ((next_at - intro.started) * intro.fps % 1.0 - 0.5) * period * 0.2
+                pause = next_at - clock()
                 if pause > 0:
                     time.sleep(pause)
                 elif pause < -period:
-                    next_at = time.monotonic()  # сильно отстали — не догоняем, начинаем шаг заново
+                    next_at = clock()  # сильно отстали — не догоняем, начинаем шаг заново
         finally:
+            self._covers.close()
+            self._painter._player_part("close")
             if buffer is not None:
                 dc, bitmap, old, _w, _h = buffer
                 gdi32.SelectObject(dc, old)
@@ -1731,32 +2123,16 @@ class Splash:
                 screens = list(self._screens)
                 fading_out_at, shown_at = self._fading_out_at, self._shown_at
             with self._lock:
-                intro, intro_end, hiding = self._intro, self._intro_end, self._intro_hiding
+                intro, hiding = self._intro, self._intro_hiding
             if intro is not None:
-                # заставка: кадр целиком вместо фона и меню; в конце — последний (чёрный) кадр, пока окно гаснет
-                if now >= intro_end and not hiding:
-                    with self._lock:
-                        self._intro_hiding = True
-                        then, self._intro_then = self._intro_then, None
-                    if then is not None:
-                        # дальше — меню: окно не гаснет, последний кадр держится, пока меню его не сменит
-                        threading.Thread(target=then, name="intro-then", daemon=True).start()
-                    else:
-                        user32.PostMessageW(self.hwnd, WM_SPLASH_HIDE, 0, 0)
-                frame = intro.get(min(now, intro_end - 1 / INTRO_FPS))
-                if frame is None:
-                    return buffer
-                try:
-                    gdi32.BitBlt(mem, 0, 0, width, height, frame.dc, 0, 0, SRCCOPY)
-                finally:
-                    intro.release()
-                return self._present(buffer, mem, width, height, now, fading_out_at, shown_at)
+                self._intro_frame(intro, hiding, mem, width, height, now, fading_out_at, shown_at)
+                return buffer
             frame = self._decoder.get(now) if self.theme.frames else None
             if frame is None and self.theme.frames:
                 # кадров фона ещё нет (окно только открылось): ничего не рисуем и не проявляем окно,
                 # иначе мелькнул бы пустой градиент
                 with self._lock:
-                    if self._fading_out_at is None:
+                    if self._fading_out_at is None and not self._shown:
                         self._shown_at = now
                 return buffer
             try:
@@ -1775,11 +2151,52 @@ class Splash:
             else:
                 self._painter.saver_k = min(self._painter.saver_k, 1 - ease((now - since) / SAVER_FADE_OUT))
             self._painter.compose_fast(mem, width, height, screens, now, dt)
-            return self._present(buffer, mem, width, height, now, fading_out_at, shown_at)
+            self._present(mem, width, height, now, fading_out_at, shown_at)
+            return buffer
         finally:
             user32.ReleaseDC(None, hdc)
 
-    def _present(self, buffer, mem, width, height, now, fading_out_at, shown_at):
+    def _intro_frame(self, intro: IntroDecoder, hiding: bool, mem, width, height, now, fading_out_at, shown_at) -> None:
+        """Кадр заставки — целиком вместо фона и меню. Её последние кадры — уже фон меню с логотипом, поэтому
+        меню открываем чуть раньше конца: оно проступает поверх той же самой картинки, стыка не видно."""
+        self._follow_sound(intro, now)
+        end = intro.end
+        if now >= end - INTRO_WARM and not self._decoder.active:
+            self._decoder.restart(end, (width, height))  # фон меню пойдёт с первого кадра, едва кончится заставка
+        with self._lock:
+            then = self._intro_then
+            closing = not hiding and now >= end - (INTRO_TAIL if then is not None else 0.0)
+            if closing:
+                self._intro_hiding, self._intro_then = True, None
+        if closing and then is not None:
+            threading.Thread(target=then, name="intro-then", daemon=True).start()
+        elif closing:
+            user32.PostMessageW(self.hwnd, WM_SPLASH_HIDE, 0, 0)
+        if now >= end and fading_out_at is None:
+            # заставка кончилась, а меню ещё собирается: фон живёт дальше, логотип на месте
+            frame = self._decoder.get(now)
+            if frame is not None:
+                gdi32.BitBlt(mem, 0, 0, width, height, frame.dc, 0, 0, SRCCOPY)
+                self._decoder.release()
+                alpha_blend(mem, 0, 0, self._painter.chrome(width, height), 1.0)
+                self._present(mem, width, height, now, fading_out_at, shown_at)
+                return
+        frame = intro.get(now)
+        if frame is None:
+            return
+        try:
+            over = self._intro_over
+            if over is not None and now - over < INTRO_DISSOLVE:  # в mem ещё последняя картинка меню
+                alpha = round(255 * ease((now - over) / INTRO_DISSOLVE))
+                msimg32.AlphaBlend(mem, 0, 0, width, height, frame.dc, 0, 0, width, height,
+                                   BLENDFUNCTION(AC_SRC_OVER, 0, alpha, 0))
+                self._present(mem, width, height, now, fading_out_at, shown_at)
+            else:
+                self._present(frame.dc, width, height, now, fading_out_at, shown_at)  # сразу в окно, без копии
+        finally:
+            intro.release()
+
+    def _present(self, mem, width, height, now, fading_out_at, shown_at) -> None:
         # прозрачность окна: плавно появиться / погаснуть
         if fading_out_at is not None:
             k = 1 - ease((now - fading_out_at) / FADE_OUT)
@@ -1797,4 +2214,4 @@ class Splash:
         if not ok and self._alpha != -2:
             self._alpha = -2
             log.warning("UpdateLayeredWindow не сработал: ошибка %d", ctypes.get_last_error())
-        return buffer
+        self._shown = bool(ok) and alpha > 0

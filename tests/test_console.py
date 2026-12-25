@@ -1,4 +1,5 @@
 import tempfile
+import json
 import unittest
 from pathlib import Path
 
@@ -393,6 +394,32 @@ class SessionStoreTests(unittest.TestCase):
                 self.assertIsNone(self.store.load())
 
 
+class SnapshotDriveLetterTests(unittest.TestCase):
+    """SSD на другом компьютере получает другую букву — сохранённый момент должен найтись."""
+
+    def setUp(self):
+        from shadowmoses.console import SnapshotStore
+        self.store_class = SnapshotStore
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.old, self.new = Path(self._tmp.name) / "old", Path(self._tmp.name) / "new"
+        for root in (self.old, self.new):
+            (root / "sstates").mkdir(parents=True)
+            (root / "sstates" / "game.p2s").write_bytes(b"x")
+
+    def test_saved_on_one_root_found_on_another(self):
+        self.store_class(self.old / "s.json", self.old).put("g", self.old / "sstates" / "game.p2s", 2)
+        (self.new / "s.json").write_bytes((self.old / "s.json").read_bytes())
+        item = self.store_class(self.new / "s.json", self.new).get("g")
+        self.assertEqual((Path(item["state"]), item["disc"]), (self.new / "sstates" / "game.p2s", 2))
+
+    def test_old_record_with_drive_letter(self):
+        (self.new / "s.json").write_text(json.dumps({"g": {"state": "Q:\\sstates\\game.p2s", "disc": 1, "time": 0}}),
+                                         encoding="utf-8")
+        item = self.store_class(self.new / "s.json", self.new).get("g")
+        self.assertEqual(Path(item["state"]), self.new / "sstates" / "game.p2s")
+
+
 if __name__ == "__main__":
     unittest.main()
 
@@ -411,7 +438,7 @@ class GameMenuTests(unittest.TestCase):
         self.asked, self.log = [], []
         answers = iter(answers)
 
-        def menu(title, items, adjust=None):
+        def menu(title, items, adjust=None, **_boxes):
             self.asked.append((title, items))
             return next(answers)
 
@@ -489,7 +516,7 @@ class SnapshotTests(unittest.TestCase):
         self.store = SnapshotStore(Path(self._tmp.name) / "snapshots.json")
         self.answers, self.asked, self.hidden = [], [], []
         self.console = Console(LIBRARY, self.emulators, watch_process=lambda s: None, snapshots=self.store,
-                               menu=lambda title, items, adjust=None: self.asked.append((title, items))
+                               menu=lambda title, items, adjust=None, **_boxes: self.asked.append((title, items))
                                or self.answers.pop(0), hide_menu=lambda: self.hidden.append(1))
 
     def tearDown(self):

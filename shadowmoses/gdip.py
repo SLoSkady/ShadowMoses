@@ -16,7 +16,9 @@ try:
 except OSError:  # pragma: no cover — без GDI+ Windows не бывает, но на всякий случай
     gdiplus = None
 
-SMOOTHING_ANTIALIAS = 4
+SMOOTHING_NONE, SMOOTHING_ANTIALIAS = 3, 4
+WRAP_FLIP = 3
+LINE_JOIN_ROUND = 2
 TEXT_ANTIALIAS_GRIDFIT = 3
 INTERPOLATION_BILINEAR = 3
 INTERPOLATION_NEAREST = 5
@@ -39,6 +41,10 @@ class RectF(ctypes.Structure):
 
 class Point(ctypes.Structure):
     _fields_ = [("X", ctypes.c_int), ("Y", ctypes.c_int)]
+
+
+class PointF(ctypes.Structure):
+    _fields_ = [("X", ctypes.c_float), ("Y", ctypes.c_float)]
 
 
 def argb(a: int, r: int, g: int, b: int) -> int:
@@ -151,22 +157,25 @@ class Graphics:
 
     # --- фигуры -------------------------------------------------------------
 
-    def fill_rect(self, color: int, x: int, y: int, w: int, h: int) -> None:
-        brush = _new(gdiplus.GdipCreateSolidFill, ctypes.c_uint32(color))
+    def _rectangle(self, brush, x: int, y: int, w: int, h: int) -> None:
+        """Залить прямоугольник ровно по точкам экрана: со сглаживанием GDI+ размазывает его края на полточки
+        (у левого и верхнего края экрана оставалась бы светлая кромка)."""
         try:
+            gdiplus.GdipSetSmoothingMode(self.g, SMOOTHING_NONE)
             gdiplus.GdipFillRectangleI(self.g, brush, x, y, w, h)
+            gdiplus.GdipSetSmoothingMode(self.g, SMOOTHING_ANTIALIAS)
         finally:
             gdiplus.GdipDeleteBrush(brush)
 
+    def fill_rect(self, color: int, x: int, y: int, w: int, h: int) -> None:
+        self._rectangle(_new(gdiplus.GdipCreateSolidFill, ctypes.c_uint32(color)), x, y, w, h)
+
     def gradient_rect(self, x: int, y: int, w: int, h: int, color1: int, color2: int, horizontal=True) -> None:
-        # конец кисти чуть дальше края: иначе повтор градиента даёт тонкую полоску на границе
-        p1, p2 = Point(x - 1, y - 1), (Point(x + w + 2, y) if horizontal else Point(x, y + h + 2))
-        brush = _new(gdiplus.GdipCreateLineBrushI, ctypes.byref(p1), ctypes.byref(p2),
-                     ctypes.c_uint32(color1), ctypes.c_uint32(color2), 0)
-        try:
-            gdiplus.GdipFillRectangleI(self.g, brush, x, y, w, h)
-        finally:
-            gdiplus.GdipDeleteBrush(brush)
+        # за своими краями градиент идёт обратно, а не начинается заново: иначе на границе (на экране
+        # шириной 3440 — точно) выходила тонкая вертикальная полоска
+        p1, p2 = Point(x, y), (Point(x + w, y) if horizontal else Point(x, y + h))
+        self._rectangle(_new(gdiplus.GdipCreateLineBrushI, ctypes.byref(p1), ctypes.byref(p2),
+                             ctypes.c_uint32(color1), ctypes.c_uint32(color2), WRAP_FLIP), x, y, w, h)
 
     def _rounded_path(self, x: float, y: float, w: float, h: float, r: float):
         path = _new(gdiplus.GdipCreatePath, 0)
@@ -188,6 +197,31 @@ class Graphics:
                 gdiplus.GdipDeleteBrush(brush)
             if outline is not None:
                 pen = _new(gdiplus.GdipCreatePen1, ctypes.c_uint32(outline), ctypes.c_float(width), UNIT_PIXEL)
+                gdiplus.GdipDrawPath(self.g, pen, path)
+                gdiplus.GdipDeletePen(pen)
+        finally:
+            gdiplus.GdipDeletePath(path)
+
+    def shape(self, points, fill: int | None = None, outline: int | None = None, width: float = 1.0) -> None:
+        """Плавная замкнутая фигура из кривых Безье: начало и по три точки на каждую кривую."""
+        self._figure(gdiplus.GdipAddPathBeziers, points, fill, outline, width)
+
+    def polygon(self, points, fill: int | None = None, outline: int | None = None, width: float = 1.0) -> None:
+        """Многоугольник; углы контура скруглены."""
+        self._figure(gdiplus.GdipAddPathPolygon, points, fill, outline, width)
+
+    def _figure(self, add, points, fill, outline, width) -> None:
+        path = _new(gdiplus.GdipCreatePath, 0)
+        try:
+            add(path, (PointF * len(points))(*(PointF(x, y) for x, y in points)), len(points))
+            gdiplus.GdipClosePathFigure(path)
+            if fill is not None:
+                brush = _new(gdiplus.GdipCreateSolidFill, ctypes.c_uint32(fill))
+                gdiplus.GdipFillPath(self.g, brush, path)
+                gdiplus.GdipDeleteBrush(brush)
+            if outline is not None:
+                pen = _new(gdiplus.GdipCreatePen1, ctypes.c_uint32(outline), ctypes.c_float(width), UNIT_PIXEL)
+                gdiplus.GdipSetPenLineJoin(pen, LINE_JOIN_ROUND)
                 gdiplus.GdipDrawPath(self.g, pen, path)
                 gdiplus.GdipDeletePen(pen)
         finally:
@@ -340,6 +374,9 @@ if gdiplus is not None:
     gdiplus.GdipCreateFontFamilyFromName.argtypes = [ctypes.c_wchar_p, ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p)]
     gdiplus.GdipLoadImageFromFile.argtypes = [ctypes.c_wchar_p, ctypes.POINTER(ctypes.c_void_p)]
     gdiplus.GdipAddPathArc.argtypes = [ctypes.c_void_p] + [ctypes.c_float] * 6
+    for _name in ("GdipAddPathBeziers", "GdipAddPathPolygon"):
+        getattr(gdiplus, _name).argtypes = [ctypes.c_void_p, ctypes.POINTER(PointF), ctypes.c_int]
+    gdiplus.GdipSetPenLineJoin.argtypes = [ctypes.c_void_p, ctypes.c_int]
     gdiplus.GdipFillEllipse.argtypes = [ctypes.c_void_p, ctypes.c_void_p] + [ctypes.c_float] * 4
     gdiplus.GdipDrawEllipse.argtypes = [ctypes.c_void_p, ctypes.c_void_p] + [ctypes.c_float] * 4
     gdiplus.GdipDrawLine.argtypes = [ctypes.c_void_p, ctypes.c_void_p] + [ctypes.c_float] * 4

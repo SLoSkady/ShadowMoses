@@ -14,11 +14,12 @@ import threading
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Callable
+from typing import Callable, Iterable
 
 from .emulators import NORMAL_PORTS, Emulator, LaunchError, Ports
 from . import settings as prefs_menu
-from .library import BonusFolder, Disc, Game, Library
+from . import trouble
+from .library import BonusFolder, Disc, Game, Library, normalize_label
 from .settings import Settings, SettingsStore
 from .stats import StatsStore, duration
 
@@ -79,10 +80,12 @@ class OpenHome:
 PS2_SYSTEM = Game(id="ps2_bios", title="Системное меню PS2", platform="ps2", discs=(Disc(label="", number=1),))
 
 HOME_PLAY, HOME_BONUS, HOME_BIOS, HOME_SETTINGS, HOME_CLOSE = "play", "bonus", "bios", "settings", "close"
-HOME_STATS = "stats"
+HOME_STATS, HOME_CONTROLS = "stats", "controls"
 STATS_TITLE = "Статистика"
 ABOUT_TITLE = "Об этой консоли"
+CONTROLS_TITLE = "Управление"
 CANCELLED_MENU = -1  # как picker.CANCELLED: меню закрыли снаружи (RESET)
+SPLASH_GONE = 0.6  # за столько секунд после выхода игры другой поток точно уберёт её заставку загрузки
 STATS_EMPTY = "Пока ничего не сыграно"
 STATS_HINTS = [("назад", "circle"), ("обнулить", "triangle")]
 STATS_SHOT_HINTS = [("назад", "circle"), ("обнулить", "triangle"), ("выбрать", "cross")]
@@ -96,6 +99,10 @@ SHOTS_TITLE = "Снимки экрана"
 CONFIRM_DELETE_SHOTS = "Да, удалить все снимки"
 SHOTS_HELP = "Зажмите SELECT + R1 в игре на 2 секунды — снимок появится здесь"
 TRIANGLE = 1000  # как picker.TRIANGLE: в статистике нажали △ на пункте
+SECRET = 5000    # как picker.SECRET: в главном меню набрали код
+INTROS_TITLE = "Заставки"
+INTROS_HINTS = [("назад", "circle"), ("смотреть", "cross")]
+INTRO_USUAL = "Обычная"
 GAME_RESUME, GAME_EXIT = "resume", "exit"
 CONFIRM_NO = "Нет, вернуться"
 CONFIRM_EXIT = "Да, выйти из игры"
@@ -176,10 +183,12 @@ class SessionStore:
 
 class SnapshotStore:
     """Где лежит последний сохранённый момент каждой игры (эмуляторы сохраняют его при закрытии).
-    Файл System/runtime/snapshots.json: {id игры: {"state": путь, "disc": номер диска, "time": когда}}."""
+    Файл System/runtime/snapshots.json: {id игры: {"state": путь, "disc": номер диска, "time": когда}}.
+    Путь хранится от корня SSD: на другом компьютере буква диска может быть другой."""
 
-    def __init__(self, path: Path | None):
+    def __init__(self, path: Path | None, root: Path | None = None):
         self._path = path
+        self._root = root
         self._data: dict = {}
         if path is not None and path.is_file():
             try:
@@ -189,11 +198,22 @@ class SnapshotStore:
 
     def get(self, game_id: str) -> dict | None:
         item = self._data.get(game_id)
-        if not item or not Path(item.get("state", "")).is_file():
+        if not item or not item.get("state"):
             return None
-        return item
+        state = self._resolve(item["state"])
+        return {**item, "state": str(state)} if state.is_file() else None
+
+    def _resolve(self, saved: str) -> Path:
+        state = Path(saved)
+        if self._root is None:
+            return state
+        if state.drive and not state.is_file():  # старая запись с буквой диска, которая с тех пор сменилась
+            state = state.relative_to(state.anchor)
+        return self._root / state  # полный путь при сложении остаётся как есть
 
     def put(self, game_id: str, state: Path, disc: int) -> None:
+        if self._root is not None and state.is_relative_to(self._root):
+            state = state.relative_to(self._root)
         self._data[game_id] = {"state": str(state), "disc": disc, "time": time.time()}
         if self._path is not None:
             try:
@@ -246,8 +266,12 @@ class Console:
         about: Callable[[], int | None] = lambda: None,
         gallery: Callable[[], int | None] = lambda: None,
         totals: Callable[[], int | None] = lambda: None,
+        controls: Callable[[], int | None] | None = None,
         shot_count: Callable[[str | None], int] = lambda title: 0,
         delete_shots: Callable[[], None] = lambda: None,
+        trouble_page: Callable[[str, list[str]], None] = lambda title, lines: None,
+        intros: Callable[[], Iterable[str]] = lambda: (),
+        watch_intro: Callable[[str], int | None] = lambda name: None,
     ):
         self._library = library
         self._emulators = emulators
@@ -274,6 +298,11 @@ class Console:
         self._gallery = gallery  # «Снимки экрана» (сетка превью): None — назад, CANCELLED — меню закрыли
         self._shot_count = shot_count  # сколько снимков у игры (None — всего)
         self._delete_shots = delete_shots  # △ на «Снимках экрана»: удалить все (после подтверждения)
+        self._trouble_page = trouble_page  # страница «Игра не запустилась»: что случилось и что делать
+        self._intros = intros  # у каких игр есть своя заставка (имена); пусто — тайного списка нет
+        self._watch_intro = watch_intro  # показать заставку с таким именем: None — дальше меню, CANCELLED — закрыли
+        self._launched: tuple[int, float] = (0, 0.0)  # id последней запущенной сессии и когда она запустилась
+        self._controls = controls  # страницы «Управление» (None — пункта нет): None — назад, CANCELLED — меню закрыли
         self._totals = totals  # «Всего»: итоги в цифрах — None — назад, CANCELLED — меню закрыли
         self._stat_session: int | None = None  # id сессии, время которой сейчас считается
         self._adopting = False  # игру подхватили после перезапуска программы — это не новый запуск
@@ -334,6 +363,26 @@ class Console:
         self._watch_process(self._session)
         self._on_game_started(self._session)
         return True
+
+    def cover(self) -> tuple[str, ...]:
+        """Чья коробка стоит в меню справа, если пункт не про какую-то другую игру: та, в которую играют,
+        иначе та, что в приводе. Это возможные имена картинки (covers.py), первое подходящее."""
+        session = self._session  # спрашивает поток отрисовки, а игра может закрыться в любой миг
+        if session is not None:
+            return self._cover_of(session.game, session.disc)
+        return next(filter(None, (self.names_of(label) for _drive, label in self._discs_in_drives())), ())
+
+    def names_of(self, label: str) -> tuple[str, ...]:
+        """Возможные имена коробки и заставки для диска с такой меткой; пусто — диск не наш."""
+        if self._library.collection(label):
+            return (normalize_label(label),)
+        found = self._library.lookup(label)
+        return self._cover_of(*found) if found else ()
+
+    def _cover_of(self, game: Game, disc: Disc | None = None) -> tuple[str, ...]:
+        """Диск (второй диск игры — своя наклейка), сама игра или сборник: коробка у него одна на все игры."""
+        return ((disc.label,) if disc is not None and disc.label else ()) + (game.id,) + \
+            tuple(c.label for c in self._library.collections if game in c.games)
 
     def known_disc(self) -> tuple[str, Game, Disc] | None:
         """Диск консоли, который сейчас лежит в каком-нибудь приводе."""
@@ -419,11 +468,12 @@ class Console:
             "Доп игры": "Игры, которым не досталось своего диска",
             CONFIRM_EXIT: ("Игра закроется. В следующий раз можно будет продолжить с этого места" if snapshots
                            else "Игра закроется. Несохранённый прогресс пропадёт"),
-            CONFIRM_CLOSE: "Меню снова откроется по кнопке RESET",
+            CONFIRM_CLOSE: "Открыть снова: RESET или зажать SELECT + START",
             CONFIRM_RESET: "Время и число запусков начнут считаться заново",
             CONFIRM_DELETE_SHOTS: "Все снимки экрана пропадут насовсем",
             STATS_TITLE: "Сколько времени сыграно в каждую игру",
             ABOUT_TITLE: "Модель, версия программы и что есть на консоли",
+            CONTROLS_TITLE: "Какие кнопки что делают. Там же проверка геймпада",
         }
         prefixes = [
             ("Играть: ", "Запустить игру"),
@@ -434,7 +484,8 @@ class Console:
             ("Звуки меню:", "Звуки при листании и выборе в меню"),
             ("Экран:", "Формат картинки. Сменится после перезапуска игры"),
             ("Разрешение:", "Чёткость картинки. Сменится после перезапуска игры"),
-            ("Заставка при включении:", "Ролик, который играет, когда подключаешь консоль"),
+            ("Заставка при включении:", "У каждой игры своя: играет та, чей диск лежит в приводе" if self._intros()
+             else "Ролик, который играет, когда подключаешь консоль"),
         ]
         out = []
         for item in items:
@@ -453,6 +504,8 @@ class Console:
         items.append((HOME_BONUS, "Бонус"))  # всегда: сюда добавляются игры, которым не досталось диска
         if self._stats is not None:
             items.append((HOME_STATS, STATS_TITLE))
+        if self._controls is not None:
+            items.append((HOME_CONTROLS, CONTROLS_TITLE))
         if self._has_ps2_bios():
             items.append((HOME_BIOS, "Системное меню PS2"))
         if self._settings is not None:
@@ -497,11 +550,15 @@ class Console:
             items = self.home_items()
             self.home_open = True  # пока открыт главный список, вставленный диск обновляет его на месте
             try:
-                choice = self._menu("", [text for _code, text in items])
+                choice = self._menu("", [text for _code, text in items], **({"secret": True} if self._intros() else {}))
             finally:
                 self.home_open = False
             if choice is None or choice < 0:
                 return
+            if choice == SECRET:
+                if self._intros_menu():
+                    return
+                continue
             items = self.home_items()  # список мог обновиться, пока меню было открыто (вставили диск)
             if choice >= len(items):
                 continue
@@ -524,9 +581,41 @@ class Console:
                 if self._stats_menu():
                     return
                 continue
+            if code == HOME_CONTROLS:
+                if self._controls() == CANCELLED_MENU:
+                    return
+                continue
             if code == HOME_CLOSE and self._confirm("Закрыть меню?", CONFIRM_CLOSE) == "no":
                 continue  # передумали — снова главное меню
             return
+
+    def intro_rows(self) -> list[tuple[str, str]]:
+        """Заставки для тайного списка: (имя, подпись) — обычная и по играм, в порядке библиотеки."""
+        place = {game.id: i for i, game in enumerate(self._library.games)}
+        rows = []
+        for name in self._intros():
+            collection = self._library.collection(name)
+            game = collection.games[0] if collection else self._library.game(name.lower())
+            rows.append((place[game.id] if game else len(place), name, (collection or game).title if game else name))
+        return [("", INTRO_USUAL)] + [(name, title) for _place, name, title in sorted(rows)]
+
+    def _intros_menu(self) -> bool:
+        """Тайный список (код в главном меню, picker.SecretCode): посмотреть любую заставку.
+        True — меню закрыли снаружи."""
+        rows = self.intro_rows()
+        choice = 0
+        while True:
+            self._extra_desc = {title: "Играет, если включить консоль с этим диском внутри" if name
+                                else "Играет, если включить консоль без диска" for name, title in rows}
+            try:
+                choice = self._menu(INTROS_TITLE, [title for _name, title in rows], hints=INTROS_HINTS, start=choice,
+                                    covers=[(name,) if name else () for name, _title in rows])
+            finally:
+                self._extra_desc = {}
+            if choice is None:
+                return False
+            if choice < 0 or self._watch_intro(rows[choice][0]) == CANCELLED_MENU:
+                return True
 
     def _stats_menu(self) -> bool:
         """«Статистика»: первым — «Снимки экрана» (✕ — сетка превью), дальше время по играм,
@@ -550,6 +639,8 @@ class Console:
                                 f"Запусков: {launches} · последний раз: {last}"))
             texts = [e[1] for e in entries]
             per_item = [HINTS_SHOTS if shots else HINTS_SHOTS_EMPTY]
+            games = {entry_id: self._library.game(entry_id) for entry_id, _entry in rows}
+            covers = [None, None] + [self._cover_of(games[entry_id]) if games[entry_id] else () for entry_id in games]
             if rows:
                 per_item += [HINTS_TOTAL] + [HINTS_GAME] * len(rows)
             else:
@@ -558,7 +649,7 @@ class Console:
             self._extra_desc = {e[1]: e[2] for e in entries}
             try:
                 choice = self._menu(STATS_TITLE, texts, hints=STATS_SHOT_HINTS, triangle=True, cross=True,
-                                    item_hints=per_item)
+                                    item_hints=per_item, covers=covers)
             finally:
                 self._extra_desc = {}
             if choice is None:
@@ -586,17 +677,17 @@ class Console:
             game_id, text = entries[choice - TRIANGLE][:2]
             name = text.split("  · ")[0]
             question = "Обнулить всю статистику?" if game_id is None else f"Обнулить «{name}»?"
-            answer = self._confirm(question, CONFIRM_RESET)
+            answer = self._confirm(question, CONFIRM_RESET, covers[choice - TRIANGLE])
             if answer == "cancel":
                 return True
             if answer == "yes":
                 self._stats.reset(game_id)
                 log.info("Статистика обнулена: %s", name)
 
-    def _confirm(self, title: str, yes: str) -> str:
-        """Подтверждение: «Нет» стоит первым — случайное ✕ ничего не сделает.
+    def _confirm(self, title: str, yes: str, cover: tuple[str, ...] | None = None) -> str:
+        """Подтверждение: «Нет» стоит первым — случайное ✕ ничего не сделает. cover — вопрос про эту игру.
         "yes" / "no" (○ или «Нет») / "cancel" (меню закрыли снаружи — RESET)."""
-        choice = self._menu(title, [CONFIRM_NO, yes])
+        choice = self._menu(title, [CONFIRM_NO, yes], **({} if cover is None else {"covers": [cover, cover]}))
         if choice is not None and choice < 0:
             return "cancel"
         return "yes" if choice == 1 else "no"
@@ -631,7 +722,12 @@ class Console:
         закрыли), False — «назад» на уровень выше."""
         entries = list(self._library.bonus if entries is None else entries)
         while True:
-            pick = self._menu(title, [e.title for e in entries] or [BONUS_EMPTY])
+            covers = [self._cover_of(e) if isinstance(e, Game) and e.platform != "doc" else None for e in entries]
+            self._extra_desc = {e.title: e.note for e in entries if isinstance(e, Game) and e.note}
+            try:
+                pick = self._menu(title, [e.title for e in entries] or [BONUS_EMPTY], covers=covers)
+            finally:
+                self._extra_desc = {}
             if pick is None or not entries:
                 return pick is not None and pick < 0
             if pick < 0:
@@ -658,7 +754,8 @@ class Console:
         None — «назад», False — меню закрыли совсем."""
         if not game.multi_disc:
             return game.discs[0]
-        choice = self._menu(game.title, [d.title or f"Диск {d.number}" for d in game.discs])
+        choice = self._menu(game.title, [d.title or f"Диск {d.number}" for d in game.discs],
+                            covers=[self._cover_of(game, d) for d in game.discs])
         if choice is None:
             return None
         if choice < 0:
@@ -668,10 +765,19 @@ class Console:
     def _on_game_exited(self, event: GameExited) -> None:
         session = self._session
         if session is not None and session.id == event.session_id:
-            log.info("Игра закрыта: %s", session.game.title)
+            poll = getattr(session.process, "poll", None)
+            code = poll() if poll is not None else None
+            log.info("Игра закрыта: %s (код %s)", session.game.title, code)
             self._set_session(None)
             self._remember_snapshot(session, time.time() - 30)
             self._on_game_closed()
+            launched_id, at = self._launched
+            lines = trouble.closed_at_once(code, time.monotonic() - at) if session.id == launched_id else []
+            if lines:
+                log.error("%s: %s", session.game.title, lines[0])
+                self.notify("Не удалось запустить игру", lines[0], "error")
+                time.sleep(SPLASH_GONE)
+                self._trouble_page(trouble.TITLE, lines)
 
     @staticmethod
     def _alive(session: Session) -> bool:
@@ -680,6 +786,8 @@ class Console:
 
     def game_menu_items(self, session: Session) -> list[tuple[str, str]]:
         items = [(GAME_RESUME, f"Продолжить: {session.game.title}")]
+        if self._controls is not None:
+            items.append((HOME_CONTROLS, CONTROLS_TITLE))
         if self._settings is not None:
             items.append((HOME_SETTINGS, "Настройки"))
         items.append((GAME_EXIT, "Выйти из игры"))  # внизу: дальше всего от «Продолжить»
@@ -701,6 +809,10 @@ class Console:
                 if code == HOME_SETTINGS:
                     if self._settings_menu():
                         break  # меню закрыли (RESET) — обратно в игру
+                    continue
+                if code == HOME_CONTROLS:
+                    if self._controls() == CANCELLED_MENU:
+                        break
                     continue
                 if code == GAME_EXIT:
                     answer = self._confirm("Выйти из игры?", CONFIRM_EXIT)
@@ -829,6 +941,7 @@ class Console:
         except (LaunchError, OSError) as e:
             log.error("Не удалось запустить %s: %s", game.title, e)
             self.notify("Не удалось запустить игру", str(e), "error")
+            self._trouble_page(trouble.TITLE, trouble.not_started(e))
             return
 
         title = f"{game.title} — диск {disc.number}" if game.multi_disc else game.title
@@ -836,6 +949,7 @@ class Console:
         if process is None:
             return  # ПК-игру запустил Steam/ярлык — следить за ней не можем
         self._set_session(Session(next(self._ids), game, disc, disc, emulator, process, home, home))
+        self._launched = (self._session.id, time.monotonic())
         self._watch_process(self._session)
         self._on_game_started(self._session)
 
@@ -847,7 +961,8 @@ class Console:
         snapshot = self._snapshots.get(game.id)
         if snapshot is None:
             return None
-        choice = self._menu(game.title, [snapshot_label(snapshot["time"]), "Начать заново"])
+        cover = self._cover_of(game, next((d for d in game.discs if d.number == snapshot.get("disc")), None))
+        choice = self._menu(game.title, [snapshot_label(snapshot["time"]), "Начать заново"], covers=[cover, cover])
         if choice is None or choice < 0:
             return False
         return snapshot if choice == 0 else None

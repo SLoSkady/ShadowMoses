@@ -72,6 +72,15 @@ def vid_pid(device_id: str) -> str | None:
     return match.group(0) if match else None
 
 
+def port_of(pad: Pad) -> str:
+    """Путь разъёма USB, в который воткнут геймпад.
+
+    Составной геймпад (например, 8BitDo) для Windows — часть большого устройства, и к пути дописан
+    номер этой части: «…#USB(4)#USBMI(0)». Разъём — всё, что до него.
+    """
+    return re.sub(r"(#USBMI\(\d+\))+$", "", pad.location, flags=re.IGNORECASE)
+
+
 def socket_of(pad: Pad, hub: str) -> str | None:
     """Путь гнезда внутри хаба консоли или None, если геймпад воткнут не в этот хаб.
 
@@ -84,14 +93,19 @@ def socket_of(pad: Pad, hub: str) -> str | None:
             top = location
         elif top is not None:
             break
-    if not top or not pad.location.startswith(top + "#"):
+    port = port_of(pad)
+    if not top or not port.startswith(top + "#"):
         return None
-    return pad.location[len(top) + 1:]
+    return port[len(top) + 1:]
 
 
 def hub_of(pad: Pad) -> str | None:
     """VID/PID хаба, в который воткнут геймпад (для настройки гнёзд)."""
-    return vid_pid(pad.ancestors[0][0]) if pad.ancestors else None
+    port = port_of(pad)
+    for device_id, location in pad.ancestors:
+        if location != port:  # у составного геймпада ближайший родитель — он сам целиком, а не хаб
+            return vid_pid(device_id)
+    return None
 
 
 def socket_slots(sockets: Sockets | None, pads: list[Pad]) -> dict[int, int]:

@@ -58,7 +58,7 @@ class ComboTests(unittest.TestCase):
         self.step(3.0)
         self.assertEqual(self.fired, 0)
 
-    def test_ignored_when_no_game_running(self):
+    def test_ignored_when_not_active(self):
         self.active = False
         self.step(0, COMBO)
         self.step(3.0)

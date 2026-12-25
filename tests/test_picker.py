@@ -65,14 +65,14 @@ class CollectionConsoleTests(unittest.TestCase):
         emus = FakeEmulators()
         asked = []
         console = Console(library_with_collection(), emus,
-                          choose=lambda title, items: asked.append((title, items)) or 1)
+                          choose=lambda title, items, **_boxes: asked.append((title, items)) or 1)
         console.handle(DiscInserted("G:", "GOW"))
         self.assertEqual(asked, [("God of War Collection", ["God of War", "God of War II"])])
         self.assertEqual(emus.emu.launched, ["gow2"])
 
     def test_back_launches_nothing(self):
         emus = FakeEmulators()
-        console = Console(library_with_collection(), emus, choose=lambda title, items: None)
+        console = Console(library_with_collection(), emus, choose=lambda title, items, **_boxes: None)
         console.handle(DiscInserted("G:", "GOW"))
         self.assertEqual(emus.emu.launched, [])
 
@@ -155,7 +155,7 @@ class HomeMenuTests(unittest.TestCase):
         asked = []
         answers = iter(answers)
 
-        def menu(title, items):
+        def menu(title, items, **_boxes):
             asked.append((title, items))
             return next(answers)
 
@@ -175,7 +175,7 @@ class HomeMenuTests(unittest.TestCase):
         emus = FakeEmulators()
         asked, answers = [], iter([0, 0, None])
         console = Console(Library.from_dict({"games": []}, Path("C:/ssd")), emus,
-                          menu=lambda title, items: asked.append((title, items)) or next(answers))
+                          menu=lambda title, items, **_boxes: asked.append((title, items)) or next(answers))
         self.assertEqual([text for _c, text in console.home_items()], ["Бонус", "Закрыть меню"])
         console.handle(OpenHome("RESET"))
         from shadowmoses.console import BONUS_EMPTY
@@ -320,7 +320,7 @@ class HomeOpenTests(unittest.TestCase):
         drives = []
         seen = []
 
-        def menu(title, items, adjust=None):
+        def menu(title, items, adjust=None, **_boxes):
             seen.append(console.home_open)
             if not drives:
                 drives.append(("E:", "MGS3"))  # пока меню открыто, вставили диск — меню обновилось на месте
@@ -391,3 +391,53 @@ class TriangleTests(unittest.TestCase):
         result = picker.choose(Splash(), None, "Статистика", ["a", "b"], keyboard=lambda vk: vk in state["keys"],
                                sleep=sleep, sound=None, triangle=True)
         self.assertEqual(result, picker.TRIANGLE + 1)   # ✕ пропущен, △ на втором пункте
+
+    def test_buttons_without_a_hint_do_nothing_on_that_row(self):
+        """«Пока ничего не сыграно»: у строки только «назад» — ✕ и △ не открывают меню заново."""
+        pressed = []
+
+        class Splash:
+            hwnd = 1
+
+            def show_menu(self, *a):
+                pass
+
+            def select(self, i):
+                pass
+
+            def hide(self):
+                pass
+
+            def press(self, kind):
+                pressed.append(kind)
+
+        presses = iter([{picker.VK_DOWN}, set(), {picker.VK_RETURN}, set(), {picker.VK_BACK}, set(),
+                        {picker.VK_ESCAPE}])
+        state = {"keys": set()}
+
+        def sleep(_):
+            state["keys"] = next(presses, set())
+
+        rows = [[("назад", "circle"), ("удалить все", "triangle"), ("открыть", "cross")], [("назад", "circle")]]
+        result = picker.choose(Splash(), None, "Статистика", ["a", "b"], keyboard=lambda vk: vk in state["keys"],
+                               sleep=sleep, sound=None, triangle=True, cross=True, item_hints=rows)
+        self.assertIsNone(result)                # ни ✕, ни △ меню не закрыли — только ○
+        self.assertEqual(pressed, ["circle"])    # и строка не вспыхивала, будто что-то открылось
+
+
+class ControlsTests(unittest.TestCase):
+    def test_start_with_select_is_reset_not_ok(self):
+        class Pad:
+            pressed = 0
+
+            def buttons(self, index):
+                return self.pressed if index == 0 else None
+
+            def stick_y(self, index):
+                return 0
+
+        pad = Pad()
+        for buttons, expected in ((picker.BUTTON_START, {"ok"}), (picker.BUTTON_A, {"ok"}),
+                                  (picker.BUTTON_START | picker.BUTTON_BACK, {"select"})):
+            pad.pressed = buttons
+            self.assertEqual(picker.read_controls(pad, lambda vk: False), expected)

@@ -14,12 +14,15 @@ from __future__ import annotations
 import ctypes
 import json
 import logging
+import queue
 import random
 import threading
 from collections import deque
 import time
 from pathlib import Path
 from typing import Callable
+
+from . import spectrum
 
 log = logging.getLogger(__name__)
 
@@ -35,6 +38,7 @@ ALBUM_SEP = " — "
 ALIAS = "shadowmoses_music"
 MUSIC_LEVEL = 0.8   # музыка чуть тише звуков меню и игр
 FADE = 0.6          # секунды: стихает при закрытии меню
+SYNC = 0.02         # наши часы трека разошлись с настоящим местом сильнее — подправить (эквалайзер идёт в такт)
 
 
 def album_of(path: Path) -> str:
@@ -68,19 +72,49 @@ def cover_of(path: Path) -> Path | None:
 
 
 class Mci:
-    """Тонкая обёртка над mciSendStringW: одна дорожка за раз."""
+    """Тонкая обёртка над mciSendStringW: одна дорожка за раз.
+
+    Дорожку видит только тот поток, который её открыл, — остальным Windows отвечает, что такой нет. А командуют
+    музыкой разные потоки: меню, слежение за концом трека, затухание. Поэтому сами команды выполняет один свой
+    поток, остальные отдают ему команду и ждут ответа."""
 
     def __init__(self):
         self._send = ctypes.windll.winmm.mciSendStringW
+        self._jobs: queue.SimpleQueue = queue.SimpleQueue()
         self._lock = threading.Lock()
+        self._thread: threading.Thread | None = None
 
     def __call__(self, command: str) -> str:
-        buf = ctypes.create_unicode_buffer(256)
+        answer: queue.SimpleQueue = queue.SimpleQueue()
         with self._lock:
-            err = self._send(command, buf, len(buf), None)
-        if err:
-            log.debug("MCI %s → ошибка %d", command, err)
-        return buf.value
+            if self._thread is None:
+                self._thread = threading.Thread(target=self._serve, name="mci", daemon=True)
+                self._thread.start()
+            self._jobs.put((command, answer))
+        return answer.get()
+
+    def _serve(self) -> None:
+        while (job := self._jobs.get()) is not None:
+            command, answer = job
+            buf = ctypes.create_unicode_buffer(256)
+            try:
+                err = self._send(command, buf, len(buf), None)
+                if err:
+                    log.debug("MCI %s → ошибка %d", command, err)
+            except Exception:
+                log.exception("MCI %s", command)
+            finally:
+                answer.put(buf.value)
+
+    def quit(self) -> None:
+        """Программа закрывается: закрыть дорожку и отпустить поток."""
+        with self._lock:
+            thread, self._thread = self._thread, None
+            if thread is not None:
+                self._jobs.put((f"close {ALIAS}", queue.SimpleQueue()))
+                self._jobs.put(None)
+        if thread is not None:
+            thread.join(1.0)
 
     def open(self, path: Path) -> bool:
         self(f"close {ALIAS}")
@@ -117,6 +151,11 @@ class Mci:
         value = self(f"status {ALIAS} length")
         return int(value) / 1000 if value.isdigit() else 0.0
 
+    def position(self) -> float | None:
+        """На каком месте трек сейчас, в секундах (None — неизвестно)."""
+        value = self(f"status {ALIAS} position")
+        return int(value) / 1000 if value.isdigit() else None
+
     def volume(self, level: float) -> None:
         self(f"setaudio {ALIAS} volume to {round(max(0.0, min(1.0, level)) * 1000)}")
 
@@ -126,8 +165,10 @@ class Mci:
 
 class Music:
     def __init__(self, folder: Path, state_file: Path | None = None, volume: Callable[[], float] = lambda: 1.0,
-                 device=None, poll: float = 0.3):
+                 device=None, poll: float = 0.3, sound: Path | None = None):
         self.folder = folder
+        self._sound_folder = sound   # разобранный заранее звук треков — для эквалайзера (spectrum.py)
+        self._sound: spectrum.Spectrum | None = None
         self.state_file = state_file
         self._volume = volume
         self._mci = device or Mci()
@@ -150,12 +191,14 @@ class Music:
         self._resume_wanted = False  # музыка играла, когда меню закрыли
         self._last: str | None = None
         self._generation = 0  # растёт с каждым новым треком: затухание не тронет уже следующий
-        self._clock = time.monotonic
+        self._clock = time.perf_counter  # те же часы, что у отрисовки меню (splash.clock)
         self._started = 0.0      # когда трек начал играть (с поправкой на паузы)
         self._paused_at = 0.0
         self._length = 0.0
         self._held = False       # на паузе, потому что закрыли меню (а не нажали паузу)
         self._announce = 0.0     # когда показать карточку «Сейчас играет» (новый трек или снова открыли меню)
+        self._cover: tuple[Path, Path | None] | None = None  # трек и его обложка: на диск за ней — один раз
+        self._card: dict | None = None                       # последний ответ now_playing()
         self._load_state()
         self.rescan()
         self._stop = threading.Event()
@@ -267,6 +310,7 @@ class Music:
                 self._resume_from = target
             else:
                 self._mci.play_from(target)
+                now = self._clock()  # перемотка сама занимает до 0,1 с: звук пошёл только сейчас
             self._started = now - target
             self._generation += 1
             clock = self._clock()
@@ -322,7 +366,10 @@ class Music:
             self._mci.play()
             self.current, self.playing, self.paused = index, True, False
             self._generation += 1
+            self._sound = spectrum.load(self._sound_folder, self.tracks[index])
             self._length = self._mci.length() if hasattr(self._mci, "length") else 0.0
+            if self._sound is not None:  # у MP3 с переменным битрейтом Windows ошибается с длиной в разы
+                self._length = self._sound.seconds
             self._started = self._announce = self._clock()
             self._held = False
             self._resume_from = None
@@ -334,6 +381,19 @@ class Music:
             log.info("Музыка: %s", title_of(self.tracks[index]))
             self._ensure_thread()
             return True
+
+    def coming(self) -> int | None:
+        """Какой трек будет следующим, если это уже известно (при случайном порядке — нет)."""
+        if self.current is None or self.repeat_one:
+            return self.current
+        queue = self.queue_indices()
+        if queue and not self._queue_done:
+            if self.current not in queue:
+                return queue[0]
+            place = queue.index(self.current) + 1
+            if place < len(queue):
+                return queue[place]
+        return None if self.shuffle else (self.current + 1) % len(self.tracks)
 
     def next(self) -> None:
         with self._lock:
@@ -393,19 +453,32 @@ class Music:
                 self._mci.volume(self._volume() * MUSIC_LEVEL)
 
     def now_playing(self) -> dict | None:
-        """Для карточки «Сейчас играет»: название, альбом, обложка, прогресс."""
-        with self._lock:
-            if self.current is None:
-                return None
-            track = self.tracks[self.current]
-            now = self._paused_at if self.paused else self._clock()
-            elapsed = max(0.0, now - self._started)
-            if self._length:
-                elapsed = min(elapsed, self._length)
-            return {"title": title_of(track), "album": album_of(track), "cover": cover_of(track),
-                    "elapsed": elapsed, "length": self._length, "paused": self.paused,
-                    "announce": self._announce, "shuffle": self.shuffle, "repeat_one": self.repeat_one,
-                    "seek_at": self._seek_at, "seek_total": self._seek_total}
+        """Для карточки «Сейчас играет»: название, альбом, обложка, прогресс, разобранный звук.
+        Меню спрашивает каждый кадр и ждать не должно: пока трек открывается или перематывается
+        (до 0,2 с), ответ прежний — иначе в это время замирал бы весь экран."""
+        if self._lock.acquire(blocking=False):
+            try:
+                self._card = self._describe()
+            finally:
+                self._lock.release()
+        return self._card
+
+    def _describe(self) -> dict | None:
+        if self.current is None:
+            return None
+        track = self.tracks[self.current]
+        if self._cover is None or self._cover[0] != track:
+            self._cover = track, cover_of(track)
+        now = self._paused_at if self.paused else self._clock()
+        elapsed = max(0.0, now - self._started)
+        if self._length:
+            elapsed = min(elapsed, self._length)
+        after = self.coming()
+        return {"title": title_of(track), "album": album_of(track), "cover": self._cover[1],
+                "elapsed": elapsed, "length": self._length, "paused": self.paused,
+                "announce": self._announce, "shuffle": self.shuffle, "repeat_one": self.repeat_one,
+                "seek_at": self._seek_at, "seek_total": self._seek_total,
+                "sound": self._sound, "next": title_of(self.tracks[after]) if after is not None else ""}
 
     def label(self) -> str:
         if self.current is None:
@@ -458,10 +531,22 @@ class Music:
             with self._lock:
                 if self.playing and self._mci.mode() == "stopped":
                     self._advance()
+                elif self.playing:
+                    self._sync()
+
+    def _sync(self) -> None:
+        """Подправить часы трека по настоящему месту: звук начинает идти чуть позже команды."""
+        position = getattr(self._mci, "position", None)
+        real = position() if position is not None else None
+        if not real:
+            return  # ещё не заиграл
+        off = self._clock() - self._started - real
+        if abs(off) > SYNC:
+            self._started += off if abs(off) > 0.25 else off * 0.6
 
     def close(self) -> None:
         self._stop.set()
-        self._mci.close()
+        getattr(self._mci, "quit", self._mci.close)()
 
     # --- сохранение -----------------------------------------------------------
 

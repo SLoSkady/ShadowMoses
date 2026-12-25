@@ -61,7 +61,7 @@ class StatsMenuTests(unittest.TestCase):
         asked = []
         answers = []
 
-        def menu(title, items, adjust=None, hints=None, triangle=False, cross=False, item_hints=None):
+        def menu(title, items, adjust=None, hints=None, triangle=False, cross=False, item_hints=None, **_boxes):
             asked.append((title, items, console.describe(title, items)))
             return answers.pop(0)
 
@@ -90,7 +90,7 @@ class StatsMenuTests(unittest.TestCase):
         asked, opened, answers = [], [], []
         count = {"n": 0}
 
-        def menu(title, items, adjust=None, hints=None, triangle=False, cross=False, item_hints=None):
+        def menu(title, items, adjust=None, hints=None, triangle=False, cross=False, item_hints=None, **_boxes):
             asked.append((title, items, console.describe(title, items), cross))
             hinted.append(item_hints)
             return answers.pop(0)

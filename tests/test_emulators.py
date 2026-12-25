@@ -215,6 +215,39 @@ class QuitConfirmationTests(unittest.TestCase):
         self.assertFalse(result)
         self.assertLess(waited, 1.0)
 
+    def test_busy_memory_card_is_not_killed(self):
+        """Карта памяти дописывается: закрываем вопрос, ждём и закрываем эмулятор снова."""
+        from unittest import mock
+        from shadowmoses import emulators as em
+        t, posted, state = [0.0], [], {"dialog": True, "alive": True}
+
+        class Proc:
+            pid = 42
+
+            def poll(self):
+                return None if state["alive"] else 0
+
+        def post_close(hwnd):
+            posted.append((hwnd, t[0]))
+            if hwnd == 2:
+                state["dialog"] = False
+            elif t[0] >= 3.0:          # карта дописана — теперь закрывается сразу
+                state["alive"] = False
+            else:                      # ещё занята — вопрос появляется снова
+                state["dialog"] = True
+
+        emulator = em.Emulator.__new__(em.Emulator)
+        emulator.name = "DuckStation"
+        with mock.patch.object(em.winapi, "windows_of_process",
+                               lambda pid, visible_only=False: [1, 2] if state["dialog"] else [1]), \
+                mock.patch.object(em.winapi, "class_name", lambda h: "QWindow"), \
+                mock.patch.object(em.winapi, "window_title", lambda h: "ПРЕДУПРЕЖДЕНИЕ: Карта памяти занята" if h == 2 else "Game"), \
+                mock.patch.object(em.winapi, "post_close", post_close):
+            closed = emulator._wait_closed(Proc(), 10.0, {1}, sleep=lambda s: t.__setitem__(0, t[0] + s),
+                                           clock=lambda: t[0])
+        self.assertTrue(closed)
+        self.assertEqual([h for h, _ in posted], [2, 1, 2, 1])
+
     def test_closed_by_itself(self):
         self.assertEqual(self.wait([1], alive=False), (True, 0.0))
 

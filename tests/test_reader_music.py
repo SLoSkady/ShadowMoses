@@ -130,7 +130,7 @@ class ResetWhileReadingTests(unittest.TestCase):
         # нажатие, сделанное, пока меню было открыто, после его закрытия меню снова не открывает
         asked = []
         console = Console(Library.from_dict({"games": []}, Path("C:/ssd")), None,
-                          menu=lambda title, items, adjust=None: asked.append(title) or None)
+                          menu=lambda title, items, adjust=None, **_boxes: asked.append(title) or None)
         stale = OpenHome("RESET")
         console.handle(OpenHome("RESET"))                   # меню открылось и закрылось
         console.handle(stale)                               # нажато раньше, чем меню закрылось
@@ -340,7 +340,7 @@ class DocLibraryTests(unittest.TestCase):
                                             "document": "Bonus/b/story.json"}], "bonus": ["b"]}, Path("C:/ssd"))
         self.assertEqual(lib.bonus[0].document, Path("C:/ssd/Bonus/b/story.json"))
         opened, answers = [], iter([0, 0, None, None])
-        console = Console(lib, None, menu=lambda title, items, adjust=None: next(answers),
+        console = Console(lib, None, menu=lambda title, items, adjust=None, **_boxes: next(answers),
                           read=lambda game: opened.append(game.id))
         console.handle(OpenHome("RESET"))
         self.assertEqual(opened, ["b"])
@@ -354,7 +354,7 @@ class BonusFolderTests(unittest.TestCase):
         ], "bonus": [{"title": "Доп игры", "games": ["hk"]}, "b"]}, Path("C:/ssd"))
         self.assertEqual([e.title for e in lib.bonus], ["Доп игры", "Бэкстейдж"])
         asked, answers = [], iter([0, 0, None, None, None])   # Бонус → Доп игры → назад → назад → закрыть
-        console = Console(lib, None, menu=lambda title, items, adjust=None: asked.append((title, items))
+        console = Console(lib, None, menu=lambda title, items, adjust=None, **_boxes: asked.append((title, items))
                           or next(answers))
         console.handle(OpenHome("RESET"))
         self.assertEqual([t for t, _i in asked], ["", "Бонус", "Доп игры", "Бонус", ""])

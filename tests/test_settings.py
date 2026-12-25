@@ -108,7 +108,7 @@ class SettingsMenuTests(unittest.TestCase):
             store = SettingsStore(Path(tmp) / "settings.json")
             asked, changed = [], []
 
-            def menu(title, items, adjust=None):
+            def menu(title, items, adjust=None, **_boxes):
                 asked.append((title, items))
                 if title == "Настройки":
                     adjust(0, -1)
@@ -170,7 +170,7 @@ class AboutTests(unittest.TestCase):
         store = SettingsStore(None)
         opened, answers = [], iter([1, 5, None, None])   # Настройки → «Об этой консоли» → назад → назад
         console = Console(Library.from_dict({"games": []}, Path("C:/ssd")), None, settings=store,
-                          menu=lambda title, items, adjust=None: next(answers),
+                          menu=lambda title, items, adjust=None, **_boxes: next(answers),
                           about=lambda: opened.append(1))
         console.handle(OpenHome("RESET"))
         self.assertEqual(opened, [1])

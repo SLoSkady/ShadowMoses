@@ -6,7 +6,9 @@
 2. Копирует программу в System\\app\\shadowmoses.
 3. Создаёт в корне SSD «Запустить консоль.cmd», «Установить автозапуск.cmd», «Удалить автозапуск.cmd»,
    «Настроить гнёзда геймпадов.cmd» и «Установить компоненты для игр.cmd» (Visual C++ и DirectX 9
-   из System\redist, с проверкой, что всё встало — shadowmoses.components).
+   из System\\redist, с проверкой, что всё встало — shadowmoses.components). Официальные установщики Microsoft
+   (vc_redist.x64.exe, vc_redist.x86.exe, directx_Jun2010_redist.exe под именем dx_jun2010.exe) положите туда сами;
+   DirectX скрипт распакует заранее и соберёт из него запасной комплект для игр.
 4. Кладёт рядом с эмуляторами библиотеки Visual C++ (если их там ещё нет) — тогда PS1/PS2 запускаются
    даже на компьютере, где Visual C++ не установлен.
 5. Проверяет список игр.
@@ -31,7 +33,7 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
 
-from shadowmoses import install  # noqa: E402
+from shadowmoses import components, install  # noqa: E402
 from shadowmoses.library import Library, LibraryError  # noqa: E402
 from shadowmoses.paths import Layout  # noqa: E402
 
@@ -45,22 +47,17 @@ PTH_TEXT = "python312.zip\n.\n..\\app\n\n# Uncomment to run site.main() automati
 VC_RUNTIME = ("msvcp140.dll", "vcruntime140.dll", "vcruntime140_1.dll", "msvcp140_1.dll", "msvcp140_2.dll",
               "msvcp140_atomic_wait.dll")
 COMPONENTS_CMD = "Установить компоненты для игр.cmd"
+# Только ASCII: всё, что видит человек, пишет components.py. Он же ждёт Enter, поэтому pause нужен лишь на случай,
+# если не запустился сам Python, — иначе окно с ошибкой мелькнуло бы и пропало.
 COMPONENTS_TEXT = (
     "@echo off\r\n"
-    "chcp 65001 >nul\r\n"
-    "rem Ставит то, без чего на чистом компьютере не запустятся MGS4, Rising, Dead Space и эмуляторы:\r\n"
-    "rem Visual C++ 2015-2022 (x64 и x86) и DirectX 9 (June 2010) из System\\redist - официальные, от Microsoft.\r\n"
-    "rem В конце проверяет, что всё встало. Повторный запуск ничего не сломает.\r\n"
-    "net session >nul 2>&1\r\n"
-    "if errorlevel 1 (\r\n"
-    "    echo Нужны права администратора - Windows сейчас спросит разрешение.\r\n"
-    "    powershell -NoProfile -Command \"Start-Process -FilePath '%~f0' -Verb RunAs\"\r\n"
-    "    exit /b\r\n"
-    ")\r\n"
-    "\"%~dp0System\\python\\python.exe\" -m shadowmoses.components install \"%~dp0System\\redist\"\r\n"
-    "echo.\r\n"
-    "pause\r\n"
+    "\"%~dp0System\\python\\python.exe\" -m shadowmoses.components install\r\n"
+    "if not \"%errorlevel%\"==\"0\" pause\r\n"
 )
+# запасной комплект DirectX 9 (System\redist\dx9) — из этих архивов DirectX End-User Runtime June 2010
+KIT_CABS = ("Jun2010_d3dx9_43_x86.cab", "JUN2008_d3dx9_38_x86.cab", "APR2007_xinput_x86.cab",
+            "Jun2010_XAudio_x86.cab", "Jun2010_XACT_x86.cab", "Feb2010_X3DAudio_x86.cab",
+            "JUN2008_XAudio_x86.cab", "JUN2008_XACT_x86.cab", "JUN2008_X3DAudio_x86.cab")
 LAUNCHERS = {
     "Запустить консоль.cmd": "-m shadowmoses",
     "Установить автозапуск.cmd": "-m shadowmoses.install install",
@@ -130,11 +127,28 @@ def write_launchers(root: Path) -> None:
         print(f"Создан {root / name}")
 
 
+def unpack_directx(redist: Path) -> None:
+    """Распаковать DirectX заранее (redist\\directx) и собрать запасной комплект из отдельных библиотек (redist\\dx9)."""
+    archive, folder, kit = redist / "dx_jun2010.exe", redist / "directx", redist / "dx9"
+    if not (folder / "DXSETUP.exe").is_file() and archive.is_file():
+        # RunAsInvoker: права администратора нужны для установки, а распаковать можно и без них
+        subprocess.run([str(archive), "/Q", f"/T:{folder}"], env={**os.environ, "__COMPAT_LAYER": "RunAsInvoker"},
+                       check=True)
+        print(f"DirectX распакован в {folder}")
+    if not kit.is_dir() and (folder / "DXSETUP.exe").is_file():
+        kit.mkdir()
+        for cab in KIT_CABS:
+            subprocess.run(["expand.exe", str(folder / cab), "-F:*.dll", str(kit)], stdout=subprocess.DEVNULL,
+                           check=True)
+        print(f"Запасной комплект DirectX 9: {', '.join(sorted(p.name for p in kit.iterdir()))}")
+
+
 def write_components_installer(root: Path) -> None:
-    (root / COMPONENTS_CMD).write_bytes(COMPONENTS_TEXT.encode("utf-8"))
+    (root / COMPONENTS_CMD).write_bytes(COMPONENTS_TEXT.encode("ascii"))
     print(f"Создан {root / COMPONENTS_CMD}")
     redist = root / "System" / "redist"
-    lost = [n for n in ("vc_redist.x64.exe", "vc_redist.x86.exe", "dx_jun2010.exe") if not (redist / n).is_file()]
+    unpack_directx(redist)
+    lost = [step.command[0] for step in components.STEPS if not (redist / step.command[0]).is_file()]
     if lost:
         print(f"ВНИМАНИЕ: в {redist} нет {', '.join(lost)} — установщик компонентов их не поставит")
 

@@ -49,6 +49,7 @@ VK_F13 = 0x7C   # клавиши F13 нет на обычных клавиату
 VK_F14 = 0x7D   # пауза эмулятора (меню RESET поверх игры)
 
 DESKTOPVERTRES = 117  # GetDeviceCaps: настоящая высота экрана
+DPI_PER_MONITOR_V2 = ctypes.c_void_p(-4)
 
 MB_ICONERROR = 0x10
 MB_ICONINFORMATION = 0x40
@@ -160,6 +161,20 @@ def screen_height() -> int:
         return gdi32.GetDeviceCaps(hdc, DESKTOPVERTRES)
     finally:
         user32.ReleaseDC(None, hdc)
+
+
+def use_real_pixels() -> None:
+    """Работать в настоящих точках экрана. Вызывать до первого окна.
+
+    Без этого при масштабе Windows 125 % и больше система говорит программе, что экран меньше, чем он есть,
+    а готовую картинку растягивает сама: заставка и меню получаются мутными."""
+    try:
+        user32.SetProcessDpiAwarenessContext.argtypes = [ctypes.c_void_p]
+        if user32.SetProcessDpiAwarenessContext(DPI_PER_MONITOR_V2):
+            return
+    except AttributeError:
+        pass  # Windows старше 10-й
+    user32.SetProcessDPIAware()
 
 
 def set_quiet_error_mode() -> None:
@@ -322,6 +337,99 @@ def force_foreground(hwnd) -> bool:
 def message_box(text: str, title: str = "Shadow Moses", error: bool = False) -> None:
     flags = (MB_ICONERROR if error else MB_ICONINFORMATION) | MB_SETFOREGROUND
     user32.MessageBoxW(None, text, title, flags)
+
+
+# --- права администратора, версии файлов, окно консоли ----------------------------
+
+ERROR_CANCELLED = 1223  # в запросе прав администратора нажали «Нет»
+SEE_MASK_NOCLOSEPROCESS = 0x00000040
+SEE_MASK_FLAG_NO_UI = 0x00000400
+SW_SHOWNORMAL = 1
+STD_INPUT_HANDLE, STD_OUTPUT_HANDLE = -10, -11
+ENABLE_QUICK_EDIT_MODE, ENABLE_EXTENDED_FLAGS = 0x0040, 0x0080
+
+
+class SHELLEXECUTEINFOW(ctypes.Structure):
+    _fields_ = [
+        ("cbSize", wt.DWORD), ("fMask", wt.ULONG), ("hwnd", wt.HWND), ("lpVerb", wt.LPCWSTR),
+        ("lpFile", wt.LPCWSTR), ("lpParameters", wt.LPCWSTR), ("lpDirectory", wt.LPCWSTR), ("nShow", ctypes.c_int),
+        ("hInstApp", wt.HINSTANCE), ("lpIDList", ctypes.c_void_p), ("lpClass", wt.LPCWSTR), ("hkeyClass", wt.HKEY),
+        ("dwHotKey", wt.DWORD), ("hIcon", wt.HANDLE), ("hProcess", wt.HANDLE),
+    ]
+
+
+shell32.ShellExecuteExW.argtypes = [ctypes.POINTER(SHELLEXECUTEINFOW)]
+shell32.ShellExecuteExW.restype = wt.BOOL
+shell32.IsUserAnAdmin.argtypes = []
+shell32.IsUserAnAdmin.restype = wt.BOOL
+kernel32.GetStdHandle.argtypes = [wt.DWORD]
+kernel32.GetStdHandle.restype = wt.HANDLE
+kernel32.GetConsoleMode.argtypes = [wt.HANDLE, ctypes.POINTER(wt.DWORD)]
+kernel32.GetConsoleMode.restype = wt.BOOL
+kernel32.SetConsoleMode.argtypes = [wt.HANDLE, wt.DWORD]
+kernel32.SetConsoleMode.restype = wt.BOOL
+kernel32.SetConsoleTitleW.argtypes = [wt.LPCWSTR]
+kernel32.SetConsoleTitleW.restype = wt.BOOL
+kernel32.SetConsoleTextAttribute.argtypes = [wt.HANDLE, wt.WORD]
+kernel32.SetConsoleTextAttribute.restype = wt.BOOL
+
+
+def is_admin() -> bool:
+    return bool(shell32.IsUserAnAdmin())
+
+
+def run_as_admin(exe: str, arguments: list[str], folder: str | None = None) -> int:
+    """Запустить программу с правами администратора (Windows спросит разрешение). Возвращает дескриптор процесса.
+
+    OSError с winerror 1223 — человек нажал «Нет».
+    """
+    info = SHELLEXECUTEINFOW(
+        cbSize=ctypes.sizeof(SHELLEXECUTEINFOW), fMask=SEE_MASK_NOCLOSEPROCESS | SEE_MASK_FLAG_NO_UI, lpVerb="runas",
+        lpFile=exe, lpParameters=subprocess.list2cmdline(arguments), lpDirectory=folder, nShow=SW_SHOWNORMAL)
+    if not shell32.ShellExecuteExW(ctypes.byref(info)):
+        raise ctypes.WinError(ctypes.get_last_error())
+    return info.hProcess
+
+
+def wait_process(handle: int, timeout: float) -> int | None:
+    """Код выхода процесса по дескриптору из run_as_admin; None — за timeout секунд не закончился."""
+    code = wt.DWORD()
+    if kernel32.WaitForSingleObject(handle, int(timeout * 1000)) != 0 or \
+            not kernel32.GetExitCodeProcess(handle, ctypes.byref(code)):
+        return None
+    return code.value
+
+
+def file_version(path) -> tuple[int, int, int, int]:
+    """Версия exe или dll, например (14, 51, 36247, 0). Нет файла или версии — нули."""
+    version = ctypes.WinDLL("version")
+    size = version.GetFileVersionInfoSizeW(ctypes.c_wchar_p(str(path)), None)
+    if not size:
+        return 0, 0, 0, 0
+    data = ctypes.create_string_buffer(size)
+    fixed, length = ctypes.POINTER(wt.DWORD)(), wt.UINT()
+    if not version.GetFileVersionInfoW(ctypes.c_wchar_p(str(path)), 0, size, data) or not version.VerQueryValueW(
+            data, ctypes.c_wchar_p("\\"), ctypes.byref(fixed), ctypes.byref(length)):
+        return 0, 0, 0, 0
+    high, low = fixed[2], fixed[3]  # VS_FIXEDFILEINFO: dwFileVersionMS, dwFileVersionLS
+    return high >> 16, high & 0xFFFF, low >> 16, low & 0xFFFF
+
+
+def prepare_console(title: str) -> None:
+    """Окно с текстом: дать ему имя и отключить выделение мышью.
+
+    Обычно щелчок по такому окну начинает выделение, и программа замирает на первой же строке, пока не нажмут Esc, —
+    со стороны это выглядит как зависшая установка.
+    """
+    kernel32.SetConsoleTitleW(title)
+    handle, mode = kernel32.GetStdHandle(STD_INPUT_HANDLE & 0xFFFFFFFF), wt.DWORD()
+    if kernel32.GetConsoleMode(handle, ctypes.byref(mode)):
+        kernel32.SetConsoleMode(handle, mode.value & ~ENABLE_QUICK_EDIT_MODE | ENABLE_EXTENDED_FLAGS)
+
+
+def console_color(color: int = 7) -> None:
+    """Цвет следующих строк в окне с текстом: 10 зелёный, 14 жёлтый, 12 красный, 7 обычный."""
+    kernel32.SetConsoleTextAttribute(kernel32.GetStdHandle(STD_OUTPUT_HANDLE & 0xFFFFFFFF), color)
 
 
 class SingleInstance:

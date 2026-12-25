@@ -7,6 +7,7 @@ import ctypes
 import logging
 import threading
 import time
+from dataclasses import dataclass
 from ctypes import wintypes as wt
 from typing import Callable
 
@@ -17,10 +18,31 @@ BUTTON_BACK = 0x0020  # на геймпаде PS2 это SELECT
 BUTTON_L1 = 0x0100
 BUTTON_R1 = 0x0200
 EXIT_COMBO = BUTTON_BACK | BUTTON_START
+MENU_HOLD = 1.5  # SELECT + START, в игре и без неё: столько написано в напечатанных буклетах — не менять
 SWAP_COMBO = BUTTON_BACK | BUTTON_L1 | BUTTON_R1  # переставить геймпад в другой порт
 SHOT_COMBO = BUTTON_BACK | BUTTON_R1  # снимок экрана…
 SHOT_EXCLUDE = BUTTON_L1 | BUTTON_START  # …но не когда это начало SELECT + L1 + R1 или SELECT + START
 MAX_PADS = 4
+# все кнопки, как они называются на странице «Управление» (controls.py)
+BUTTONS = {"up": 0x0001, "down": 0x0002, "left": 0x0004, "right": 0x0008, "start": BUTTON_START, "select": BUTTON_BACK,
+           "l3": 0x0040, "r3": 0x0080, "l1": BUTTON_L1, "r1": BUTTON_R1, "cross": 0x1000, "circle": 0x2000,
+           "square": 0x4000, "triangle": 0x8000}
+TRIGGER_ON = 40       # с такого нажатия (из 255) считаем, что L2 или R2 нажат
+STICK_DEAD = 0.16     # стик никогда не стоит ровно посередине: мелкое отклонение — не движение
+
+
+@dataclass(frozen=True)
+class PadState:
+    """Что делают с геймпадами прямо сейчас: зажатые кнопки и стики (−1…1, вверх и вправо — плюс)."""
+
+    held: frozenset[str] = frozenset()
+    left: tuple[float, float] = (0.0, 0.0)
+    right: tuple[float, float] = (0.0, 0.0)
+
+
+def _stick(x: int, y: int) -> tuple[float, float]:
+    x, y = max(-1.0, x / 32767), max(-1.0, y / 32767)
+    return (x, y) if x * x + y * y > STICK_DEAD ** 2 else (0.0, 0.0)
 
 
 class XINPUT_GAMEPAD(ctypes.Structure):
@@ -127,6 +149,22 @@ class XInput:
 
         threading.Thread(target=run, name="vibrate", daemon=True).start()
 
+    def everything(self) -> PadState:
+        """Все кнопки и стики сразу. Геймпадов несколько — вместе: неважно, на каком нажали."""
+        held: set[str] = set()
+        left = right = (0.0, 0.0)
+        for index in range(MAX_PADS):
+            state = XINPUT_STATE()
+            if self._get_state(index, ctypes.byref(state)) != 0:
+                continue
+            pad = state.Gamepad
+            held |= {name for name, bit in BUTTONS.items() if pad.wButtons & bit}
+            held |= {name for name, way in (("l2", pad.bLeftTrigger), ("r2", pad.bRightTrigger)) if way > TRIGGER_ON}
+            size = lambda stick: stick[0] ** 2 + stick[1] ** 2  # noqa: E731
+            left = max(left, _stick(pad.sThumbLX, pad.sThumbLY), key=size)
+            right = max(right, _stick(pad.sThumbRX, pad.sThumbRY), key=size)
+        return PadState(frozenset(held), left, right)
+
     def connected(self) -> list[int]:
         """Номера подключённых геймпадов (0–3)."""
         return [i for i in range(MAX_PADS) if self.buttons(i) is not None]
@@ -152,7 +190,7 @@ class ComboWatcher(threading.Thread):
         read_buttons: Callable[[int], int | None] | None,
         is_active: Callable[[], bool],
         on_combo: Callable[[], None],
-        hold: float = 1.5,
+        hold: float = MENU_HOLD,
         combo: int = EXIT_COMBO,
         clock: Callable[[], float] = time.monotonic,
         exclude: int = 0,

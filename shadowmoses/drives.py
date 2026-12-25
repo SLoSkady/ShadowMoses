@@ -6,6 +6,7 @@ import logging
 import threading
 import time
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Callable
 
 from . import winapi
@@ -29,6 +30,30 @@ def scan_optical_drives() -> dict[str, DiscInfo]:
             label, serial = info
             found[f"{letter}:"] = DiscInfo(f"{letter}:", label, serial)
     return found
+
+
+class LastDisc:
+    """Какой диск лежал в приводе в последний раз (файл на SSD).
+
+    Когда консоль только включили, диск раскручивается до 15 секунд, и всё это время его метку не узнать.
+    А заставку по его игре хочется начать сразу — тогда верим памяти."""
+
+    def __init__(self, path: Path | None):
+        self._path = path
+
+    def get(self) -> str:
+        try:
+            return self._path.read_text(encoding="utf-8").strip() if self._path is not None else ""
+        except (OSError, ValueError):
+            return ""
+
+    def put(self, label: str) -> None:
+        if self._path is None or label == self.get():
+            return
+        try:
+            self._path.write_text(label, encoding="utf-8")
+        except OSError as e:
+            log.warning("Не записать, какой диск в приводе: %s", e)
 
 
 def diff(old: dict[str, DiscInfo], new: dict[str, DiscInfo]) -> tuple[list[DiscInfo], list[DiscInfo]]:

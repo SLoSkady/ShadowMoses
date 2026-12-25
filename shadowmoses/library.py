@@ -38,6 +38,7 @@ class Game:
     # "close": "kill" — закрывать сразу, без вежливой просьбы: игра в ответ на неё спрашивает «Вы уверены?»
     # окном Windows со звуком, которое с геймпада не нажать (Dead Space)
     force_close: bool = False
+    note: str = ""  # строчка об игре под списком в «Бонусе»
 
     @property
     def multi_disc(self) -> bool:
@@ -160,7 +161,8 @@ class Library:
             if close not in ("", "kill"):
                 raise LibraryError(f'{where}: "close" бывает только "kill" (закрывать сразу), а не "{close}"')
             games.append(Game(id=game_id, title=title, platform=platform, discs=tuple(discs), command=command,
-                              document=document, force_close=close == "kill"))
+                              document=document, force_close=close == "kill",
+                              note=str(raw.get("note") or "")))
         by_id = {g.id: g for g in games}
         collections: list[Collection] = []
         raw_collections = data.get("collections", [])

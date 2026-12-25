@@ -17,7 +17,7 @@ put a disc in the tray, and the matching game starts from an SSD in an emulator,
 - Insert the second disc of the same game (Metal Gear Solid): the disc is swapped inside the running
   game, without a restart.
 - Take the disc out: the game keeps running (it runs from the SSD).
-- **Console menu over a game:** hold **SELECT + START** for 1.5 seconds (or press RESET): the game pauses and the menu opens; quit it with "Exit game" there, or "Close game" in the tray menu.
+- **Console menu over a game:** hold **SELECT + START** for 1.5 seconds (or press RESET): the game pauses and the menu opens (with no game running, the main menu opens); quit it with "Exit game" there, or "Close game" in the tray menu.
 - **Screenshots:** hold **SELECT + R1** for 2 seconds in a game: the screen is saved as PNG to
   `Снимки\<game>` on the SSD, the gamepad buzzes briefly. "Statistics → Screenshots" shows a grid of
   previews: ✕ opens one full screen (←/→ to flip), □ opens its folder in Explorer, △ deletes it (with a
@@ -34,7 +34,7 @@ put a disc in the tray, and the matching game starts from an SSD in an emulator,
   does not change whichever PC port the hub is plugged into. Set it up once after assembling the case:
   «Настроить гнёзда геймпадов.cmd» asks you to press a button on the left gamepad, then on the right
   one, and saves `System\pad_sockets.json`. Without that file the order is the usual one.
-- **RESET button on the case:** an RP2040-Zero (no soldering) acts as a USB keyboard and presses F23 when the case button pushes its BOOT button; the program catches F23 globally. During a game it pauses it — PS1/PS2 through the emulator's F14 hotkey, PC games (an exe the program started) by suspending the process and muting it in the Windows mixer (`freeze.py`) — and opens a menu over the game, like the PS button on a PS5: continue, exit the game, settings and the music player — music keeps playing when you go back to the game; the game closes only from this menu or with another disc, so an accidental press just returns to it; holding SELECT + START does the same as RESET. Without a game (or with a PC game started through Steam or a shortcut) it opens the home menu. PS1/PS2 games save the exact moment when they close (DuckStation SaveStateOnExit, PCSX2 SaveStateOnShutdown); the next launch of that game asks "Continue from where you left" or "Start over", so switching between games loses nothing (`System/runtime/snapshots.json`) (drive disc, an optional start-up intro (theme `intro/*.jpg` at 30 fps + `intro.wav`, played when the program starts, not after an automatic restart, then the home menu opens; can be turned off in Settings); a status bar (connected controllers with battery level for wireless ones, clock) at the top right; "Statistics" with play time per game (paused time is not counted, `System/stats.json`), reset per game or all with triangle and a confirmation; "About this console" at the end of Settings (lines from an optional `System/about.json` plus version, library size and total play time); after 2 minutes without input the menu fades into an idle screensaver (drifting logo and clock), any input brings it back; a one-line hint under the menu describes the selected item; a disc inserted while the home menu is open (no game running) does not start by itself — "Play: …" appears in the menu in place, and a removed disc takes it away; while a menu, the book or the intro is up, the mouse and keyboard do not reach the windows below (a low-level keyboard hook only for that time; only F23 and keys the program sends itself pass — no Alt+Tab, Alt+F4 or Windows key), the cursor is hidden; bonus games from `"bonus"` in `library.json` — ids, or folders `{"title": "More games", "games": [ids]}`, the real PS2 system menu via PCSX2 `-bios`, settings: volume (games — through the Windows mixer, so it changes at once even in a running game and also for PC games — and menu sounds), menu sounds on/off, screen format — PCSX2 widescreen patches / 4:3 / stretch — and internal resolution, saved to `System/settings.json`; a bonus game on several discs asks which disc to start; a bonus entry with `"platform": "doc"` and `"document"` is a picture book read right in the menu, page by page with left/right — format in `shadowmoses/reader.py`). **R2** in the menu opens a music player for the `Music` folder (WAV, MP3, WMA, M4A through Windows MCI): albums from file names `Album — Title.wav` with cover art `Album.jpg`, a "My queue" of up to 10 tracks (△ adds or removes) that plays once, then random tracks; ✕ play, □ pause, R1 next track, L1 restart (pressed again at the start of a track — previous), left/right seek 10 s (back within the first 10 s restarts the track; held for 2 s — fast seek), SELECT shuffle on/off, L2 repeat track on/off, a now-playing card with progress and a Death Stranding style pop-up when a track starts; music plays only while the menu is open and pauses in place when it closes. Pressing RESET again closes the menu. Firmware: `firmware/reset_button`.
+- **RESET button on the case:** an RP2040-Zero (no soldering) acts as a USB keyboard and presses F23 when the case button pushes its BOOT button; the program catches F23 globally. During a game it pauses it — PS1/PS2 through the emulator's F14 hotkey, PC games (an exe the program started) by suspending the process and muting it in the Windows mixer (`freeze.py`) — and opens a menu over the game, like the PS button on a PS5: continue, exit the game, settings and the music player — music keeps playing when you go back to the game; the game closes only from this menu or with another disc, so an accidental press just returns to it; holding SELECT + START does the same as RESET. Without a game (or with a PC game started through Steam or a shortcut) it opens the home menu. PS1/PS2 games save the exact moment when they close (DuckStation SaveStateOnExit, PCSX2 SaveStateOnShutdown); the next launch of that game asks "Continue from where you left" or "Start over", so switching between games loses nothing (`System/runtime/snapshots.json`) (drive disc, an optional start-up intro (theme `intro/*.jpg` at 60 fps + `intro.wav`, optional `intro_wide/*.jpg` for ultrawide screens; the picture follows the sound card clock and its last 0.2 s are already the menu background, so the menu appears without a cut; played when the program starts, not after an automatic restart, then the home menu opens; can be turned off in Settings); a status bar (connected controllers with battery level for wireless ones, clock) at the top right; "Statistics" with play time per game (paused time is not counted, `System/stats.json`), reset per game or all with triangle and a confirmation; "About this console" at the end of Settings (lines from an optional `System/about.json` plus version, library size and total play time); after 2 minutes without input the menu fades into an idle screensaver (drifting logo and clock), any input brings it back; a one-line hint under the menu describes the selected item; a disc inserted while the home menu is open (no game running) does not start by itself — "Play: …" appears in the menu in place, and a removed disc takes it away; while a menu, the book or the intro is up, the mouse and keyboard do not reach the windows below (a low-level keyboard hook only for that time; only F23 and keys the program sends itself pass — no Alt+Tab, Alt+F4 or Windows key), the cursor is hidden; bonus games from `"bonus"` in `library.json` — ids, or folders `{"title": "More games", "games": [ids]}`, the real PS2 system menu via PCSX2 `-bios`, settings: volume (games — through the Windows mixer, so it changes at once even in a running game and also for PC games — and menu sounds), menu sounds on/off, screen format — PCSX2 widescreen patches / 4:3 / stretch — and internal resolution, saved to `System/settings.json`; a bonus game on several discs asks which disc to start; a bonus entry with `"platform": "doc"` and `"document"` is a picture book read right in the menu, page by page with left/right — format in `shadowmoses/reader.py`). **R2** in the menu opens a music player for the `Music` folder (WAV, MP3, WMA, M4A through Windows MCI): albums from file names `Album — Title.wav` with cover art `Album.jpg`, a "My queue" of up to 10 tracks (△ adds or removes) that plays once, then random tracks; ✕ play, □ pause, R1 next track, L1 restart (pressed again at the start of a track — previous), left/right seek 10 s (back within the first 10 s restarts the track; held for 2 s — fast seek), SELECT shuffle on/off, L2 repeat track on/off, a now-playing card with progress and a Death Stranding style pop-up when a track starts; music plays only while the menu is open and pauses in place when it closes. Pressing RESET again closes the menu. Firmware: `firmware/reset_button`.
 - **Collection discs:** one disc for several games (`"collections"` in `library.json`). Inserting it shows a game menu; pick a game with the D-pad/stick or arrows, confirm with A/✕/Enter.
 - The Windows AutoPlay window does not pop up for the console's discs. Other discs and flash drives
   work as usual.
@@ -43,6 +43,25 @@ put a disc in the tray, and the matching game starts from an SSD in an emulator,
   with the display), smooth cross-fades between screens and optional menu sounds. The look comes from
   `System/theme` on the SSD (`bg/*.jpg` frames, `logo.png`, `open/move/ok/back.wav`); without it the
   background is a plain gradient. The desktop never flashes between games.
+- **Game box in the menu:** the right half of the menu shows the box of the game the menu is about — the
+  running one, the one on the disc in the drive, or the selected row of the bonus games and "Statistics" —
+  with the disc slowly turning behind it. The pictures come from `System/theme/covers`: `<name>.png` is a
+  box, `<name>.zip` holds the frames of one turn of its disc, `covers.json` is the layout (the format is in
+  `shadowmoses/covers.py`); `<name>` is a game id or a disc label. Without that folder the place is empty.
+- **Music player (R2 in the menu):** with the optional `System/theme/player` folder it shows the CD case of the
+  album with a spinning disc (it coasts to a stop on pause), an equalizer that follows the actual track and the
+  track's waveform instead of a progress bar; leave the buttons alone for ten seconds and it opens up into a
+  full-screen "Now playing" view. The spectrum is computed beforehand (`sound/<file name>.eq`, the format is in
+  `shadowmoses/spectrum.py`), because Windows itself plays the sound. Without the folder there is a plain card
+  with the cover. MP3 files with a variable bitrate are better converted to WAV: Windows gets their length wrong.
+- **Start-up intro (optional):** `System/theme/intro/NNN.jpg` (16:9) and `intro_wide/NNN.jpg` (21:9), 60 frames
+  per second, with `intro.wav`. The picture follows the clock of the sound, and the last frames turn into the home
+  menu. A game can have an intro of its own in `System/theme/intros/<name>` (`hd/`, `wide/` and `intro.wav`), where
+  `<name>` is a disc label or a game id: it plays if that disc is in the drive when the console is switched on. A disc
+  needs up to 15 seconds to spin up, so until the drive answers the program goes by the disc it saw there last. All
+  the intros can be watched from the home menu too, but that list is a secret: it opens with a well-known gamepad code.
+- **"Controls" page** in the home menu and in the menu over a game: what every button does, next to a
+  drawing of a gamepad where the buttons you press light up — so it is also a quick gamepad check.
 - A disc that is already in the drive when the program starts does not launch anything (otherwise the
   game would start every time the PC boots). Double-click the tray icon to launch it.
 
@@ -130,6 +149,7 @@ this PC and starts it again.
 - `label`: the disc label: Latin letters, digits and `_`, up to 32 characters, case-insensitive.
 - `image`: path to the disc image, relative to the SSD root.
 - `command` (`pc` only): a shortcut, an exe (relative to the SSD root or absolute) or a `steam://` link.
+- `note` (optional): a line about the game, shown under the list when the game is in the bonus menu.
 
 Full example: `library.example.json`.
 
@@ -211,7 +231,13 @@ XInput gamepad.
 | `shadowmoses/padports.py`, `padsetup.py` | controller sockets: which gamepad is player 1 / player 2 |
 | `shadowmoses/tray.py` | tray icon, menu, notifications, Windows device messages |
 | `shadowmoses/autoplay.py` | hides the Windows AutoPlay window for the console's discs (`IQueryCancelAutoPlay`) |
-| `shadowmoses/splash.py` | the loading splash and gamepad menus (GDI+, render and decoder threads) |
+| `shadowmoses/splash.py` | the start-up intro, loading splash and gamepad menus (GDI+, render and decoder threads) |
+| `shadowmoses/covers.py` | the game box on the right of the menu: whose box, when it changes, the turning disc |
+| `shadowmoses/controls.py` | the "Controls" page: what the buttons do and the live drawing of a gamepad |
+| `shadowmoses/player_view.py`, `spectrum.py` | how the music player looks: the CD case, the equalizer, "Now playing" |
+| `shadowmoses/trouble.py` | the "Game did not start" page: what is wrong and what to do |
+| `shadowmoses/wic.py` | JPEG and PNG decoding and scaling through WIC: unlike GDI+, several threads really work in parallel |
+| `shadowmoses/waveout.py` | the intro sound with a clock, so the picture stays in step with what is heard |
 | `shadowmoses/library.py` | reads and validates `library.json` |
 | `shadowmoses/inifile.py` | careful edits of the emulators' ini files |
 | `shadowmoses/discimage.py` | builds the ISO images of the key discs |
@@ -223,6 +249,7 @@ XInput gamepad.
 | `tools/konami_saves.py` | puts saves of other Konami games on the Metal Gear Solid memory card |
 | `tools/virtual_pad.py` | a virtual Xbox 360 gamepad (ViGEmBus) for checks without a real one |
 | `firmware/reset_button` | firmware for the RESET button (RP2040-Zero, Arduino-Pico): presses F23, lights the LED |
+| `firmware/reset_button_esp32s3` | the same button on an ESP32-S3 board, with a separate push button on GPIO4 |
 
 No third-party libraries: only the Python 3.12 standard library.
 

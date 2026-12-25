@@ -10,7 +10,7 @@ import threading
 import time
 from pathlib import Path
 
-from . import winapi
+from . import components, winapi
 from .inifile import IniFile
 from .library import Disc, Game
 from .paths import Layout
@@ -105,6 +105,10 @@ def find_bios(folder: Path) -> str:
 
 
 DIALOG_CLASS = "#32770"  # стандартное окно-вопрос Windows (MessageBox)
+# окно эмулятора «карта памяти ещё записывается»; язык зависит от языка Windows
+CARD_BUSY_TITLES = ("memory card busy", "карта памяти занята")
+CARD_BUSY_PAUSE = 2.0    # сколько ждать перед новой попыткой закрыть
+CARD_BUSY_EXTRA = 15.0   # на сколько дольше ждать закрытия, если карта занята
 
 
 class Emulator:
@@ -278,11 +282,27 @@ class Emulator:
         """Ждать, пока игра закроется сама. False — пора закрывать принудительно: не успела за timeout
         или в ответ спросила «Вы уверены?» (Dead Space) — такое окно с геймпада не нажать."""
         deadline = clock() + timeout
+        card_busy = False
         while clock() < deadline:
             if process.poll() is not None:
                 return True
-            asked = [h for h in winapi.windows_of_process(process.pid, visible_only=True)
-                     if h not in before and winapi.class_name(h) == DIALOG_CLASS]
+            fresh = [h for h in winapi.windows_of_process(process.pid, visible_only=True) if h not in before]
+            busy = [h for h in fresh if any(s in winapi.window_title(h).lower() for s in CARD_BUSY_TITLES)]
+            if busy:
+                # Игра только что писала на карту памяти, эмулятор переспрашивает. Убить его сейчас — потерять
+                # сохранение: отвечаем «нет», даём карте дописаться и закрываем снова.
+                if not card_busy:
+                    log.info("%s дописывает карту памяти — подожду и закрою снова", self.name)
+                    card_busy = True
+                    deadline += CARD_BUSY_EXTRA
+                for hwnd in busy:
+                    winapi.post_close(hwnd)
+                sleep(CARD_BUSY_PAUSE)
+                for hwnd in winapi.windows_of_process(process.pid, visible_only=True):
+                    winapi.post_close(hwnd)
+                sleep(0.5)
+                continue
+            asked = [h for h in fresh if winapi.class_name(h) == DIALOG_CLASS]
             if asked:
                 log.info("%s спросил подтверждение выхода («%s») — закрываю сам", self.name,
                          winapi.window_title(asked[0]))
@@ -541,15 +561,38 @@ class PcLauncher(Emulator):
             raise LaunchError(f"Не найден ярлык или файл игры: {path}")
         if path.suffix.lower() == ".exe":
             self.show_splash(game.title, "Загрузка…")
+            env = self._spare_directx(path)
             try:
-                process = subprocess.Popen([str(path)], cwd=str(path.parent))
+                process = subprocess.Popen([str(path)], cwd=str(path.parent), env=env)
             except OSError:
                 self.hide_splash()
+                self.prepare()
                 raise
+            if env is not None:
+                threading.Thread(target=self._return_directx, args=(process,), name="dx9-kit", daemon=True).start()
             threading.Thread(target=self._bring_to_front, args=(process,), daemon=True).start()
             return process
         os.startfile(str(path))
         return None
+
+    def prepare(self, ports: Ports = NORMAL_PORTS) -> None:
+        """Убрать следы запасного комплекта DirectX 9: они остаются, если консоль отключили посреди игры."""
+        try:
+            components.take_back()
+        except OSError as e:
+            log.warning("Записи запасного комплекта DirectX 9 не убрались: %s", e)
+
+    def _spare_directx(self, exe: Path) -> dict[str, str] | None:
+        """Окружение с запасным комплектом DirectX 9, если его не поставили в Windows (None — не нужно)."""
+        try:
+            return components.lend(self.layout.system, exe)
+        except Exception:
+            log.exception("Запасной комплект DirectX 9")
+            return None
+
+    def _return_directx(self, process) -> None:
+        process.wait()
+        self.prepare()
 
 
 class Emulators:

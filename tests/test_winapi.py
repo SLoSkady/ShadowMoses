@@ -17,6 +17,16 @@ class TickTests(unittest.TestCase):
         self.assertEqual(tick_diff(0xFFFFFF00, 100), -356)
 
 
+class RealPixelsTests(unittest.TestCase):
+    def test_windows_does_not_stretch_our_picture(self):
+        # в отдельном процессе: вернуть настройку назад Windows не разрешает
+        code = ("import ctypes; from shadowmoses import winapi; winapi.use_real_pixels(); a = ctypes.c_int(-1);"
+                " ctypes.windll.shcore.GetProcessDpiAwareness(None, ctypes.byref(a)); u = winapi.user32;"
+                " print(a.value, u.GetSystemMetrics(1) == winapi.screen_height())")
+        out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=30)
+        self.assertEqual(out.stdout.strip(), "2 True", out.stderr)
+
+
 def stop(process):
     process.kill()
     process.wait(5)
