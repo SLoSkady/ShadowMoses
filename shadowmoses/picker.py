@@ -2,7 +2,7 @@
 
 Окно меню — та же заставка «кодек» (поверх всех, фокус не забирает). Управление читаем сами:
 геймпады через XInput и клавиатуру через GetAsyncKeyState — так меню работает, даже если
-активно какое-то другое окно.
+активно какое-то другое окно. Мышь (mouse.py) приходит от самого окна меню.
 """
 
 from __future__ import annotations
@@ -14,6 +14,7 @@ import time
 from typing import Callable
 
 from .inputblock import BLOCK
+from .mouse import KEYS, LIST, PAGES, Act, Pointer
 
 log = logging.getLogger(__name__)
 
@@ -22,7 +23,8 @@ BUTTON_START, BUTTON_A, BUTTON_B = 0x0010, 0x1000, 0x2000  # A — это ✕ н
 BUTTON_X, BUTTON_Y = 0x4000, 0x8000  # X — □, Y — △
 BUTTON_BACK, BUTTON_LB, BUTTON_RB = 0x0020, 0x0100, 0x0200  # SELECT, L1, R1
 TRIGGER = 128                        # R2 нажат наполовину
-VK_SPACE, VK_BACK, VK_M = 0x20, 0x08, 0x4D  # с клавиатуры: пробел — □, Backspace — △, M — R2
+VK_SPACE, VK_DELETE, VK_TAB, VK_M = 0x20, 0x2E, 0x09, 0x4D  # с клавиатуры: пробел — □, Delete и Tab — △, M — R2
+VK_BACK = 0x08                       # Backspace — ○, как Esc
 VK_Q, VK_E, VK_S, VK_R = 0x51, 0x45, 0x53, 0x52  # Q — L1, E — R1, S — SELECT, R — L2
 VK_LEFT, VK_UP, VK_RIGHT, VK_DOWN, VK_RETURN, VK_ESCAPE = 0x25, 0x26, 0x27, 0x28, 0x0D, 0x1B
 STICK = 16000
@@ -69,11 +71,41 @@ def read_controls(xinput, keyboard: Callable[[int], bool]) -> set[str]:
             if buttons & BUTTON_BACK:
                 held.add("select")
     for vk, name in ((VK_UP, "up"), (VK_DOWN, "down"), (VK_LEFT, "left"), (VK_RIGHT, "right"),
-                     (VK_RETURN, "ok"), (VK_ESCAPE, "back"), (VK_SPACE, "square"), (VK_BACK, "triangle"),
+                     (VK_RETURN, "ok"), (VK_ESCAPE, "back"), (VK_BACK, "back"), (VK_SPACE, "square"),
+                     (VK_DELETE, "triangle"), (VK_TAB, "triangle"),
                      (VK_M, "r2"), (VK_Q, "l1"), (VK_E, "r1"), (VK_S, "select"), (VK_R, "l2")):
         if keyboard(vk):
             held.add(name)
     return held
+
+
+def _nobody(_vk: int) -> bool:
+    return False
+
+
+class Controls:
+    """Геймпады, клавиатура и мышь одного открытого экрана. Следит, чем пользуются: от этого зависят подсказки внизу
+    (значки кнопок геймпада или названия клавиш) и виден ли курсор."""
+
+    def __init__(self, splash, xinput, keyboard: Callable[[int], bool], wheel: str = LIST):
+        self._xinput, self._keyboard = xinput, keyboard
+        self._show_keys = getattr(splash, "show_keys", None) or (lambda on: None)
+        self.pointer = Pointer(splash, wheel)
+
+    def held(self) -> set[str]:
+        """Что зажато на геймпадах и клавиатуре."""
+        pads, keys = read_controls(self._xinput, _nobody), read_controls(None, self._keyboard)
+        if pads or keys:
+            self.pointer.rest()
+            self._show_keys(not pads)
+        return pads | keys
+
+    def mouse(self, selected: int | None = None) -> Act:
+        """Что сделала мышь; selected — какой пункт выбран сейчас."""
+        act = self.pointer.poll(selected)
+        if act.stirred:
+            self._show_keys(True)
+        return act
 
 
 class POINT(ctypes.Structure):
@@ -109,6 +141,13 @@ class Menu:
         self._repeat_at: float | None = None
         self._side_repeat = side_repeat  # (через сколько, как часто) повторять зажатые ←/→; None — не повторять
         self._side_at: float | None = None
+        self._pointed = False
+
+    def point(self, index: int) -> None:
+        """Рамку перевела мышь (навели на пункт, крутанули колёсико): feed() скажет об этом «move»."""
+        index = max(0, min(index, self.count - 1))
+        if index != self.selected:
+            self.selected, self._pointed = index, True
 
     def feed(self, held: set[str]) -> str | None:
         """Новое состояние кнопок → 'ok' / 'back' / 'move' / 'left' / 'right' / 'triangle' / 'square' / 'r2' / None."""
@@ -137,6 +176,9 @@ class Menu:
             return "ok"
         if "back" in pressed:
             return "back"
+        if self._pointed:
+            self._pointed = False
+            return "move"
         if "up" in pressed:
             self.selected = (self.selected - 1) % self.count
             return "move"
@@ -151,6 +193,7 @@ class Menu:
     def forget(self, held: set[str]) -> None:
         """То, что зажато сейчас, не считать новым нажатием (после возврата из другого экрана)."""
         self._held = set(held)
+        self._pointed = False
 
 
 class SecretCode:
@@ -231,6 +274,14 @@ def _press(splash, action: str | None) -> None:
         press(kind)
 
 
+def _select(splash, index: int, still: bool) -> None:
+    """Перевести рамку. still — навели мышью: длинный список остаётся на месте, иначе он уползал бы из-под курсора."""
+    if still and getattr(splash, "mouse", None) is not None:
+        splash.select(index, still=True)
+    else:
+        splash.select(index)
+
+
 def _press_hold(splash) -> None:
     if getattr(splash, "press", None) is not None:
         time.sleep(PRESS_HOLD)
@@ -270,6 +321,7 @@ def choose(splash, xinput, title: str, items: list[str], timeout: float = 120.0,
     if splash is None or not getattr(splash, "hwnd", None):
         log.info("Меню недоступно — выбираю первый пункт")
         return 0
+    hands = Controls(splash, xinput, keyboard)
     menu = Menu(len(items), read_controls(xinput, keyboard))
     menu.selected = max(0, min(start, len(items) - 1))
     code = SecretCode(read_controls(xinput, keyboard)) if secret else None
@@ -327,7 +379,7 @@ def choose(splash, xinput, title: str, items: list[str], timeout: float = 120.0,
                     splash.select(menu.selected)
                     if added:
                         _play(splash, "move")
-            held = read_controls(xinput, keyboard)
+            held = hands.held()
             step = code.feed(held) if code is not None else None
             if step is not None:
                 menu.forget(held)
@@ -338,21 +390,29 @@ def choose(splash, xinput, title: str, items: list[str], timeout: float = 120.0,
                     return SECRET
                 sleep(0.04)
                 continue
-            action = menu.feed(held)
+            before = menu.selected
+            mouse = hands.mouse(menu.selected)
+            if mouse.item is not None:
+                menu.point(mouse.item)
+            elif mouse.steps:
+                menu.point(menu.selected + mouse.steps)
+            action = menu.feed(held | {mouse.press} if mouse.press else held)
             dead = action in ("ok", "triangle") and not works(PRESS_ICON[action])
             if not dead:
                 _press(splash, action)
             if saver:
                 moved = cursor_pos()
-                if action is not None or moved != cursor:
+                if action is not None or mouse.stirred or moved != cursor:
                     cursor, idle_since = moved, clock()
                     if splash.screensaver_on:
                         splash.screensaver(False)  # проснулись: это нажатие только будит меню
+                        menu.selected = before
+                        hands.pointer.forget()
                         sleep(0.04)
                         continue
                 elif not splash.screensaver_on and clock() - idle_since > IDLE:
                     splash.screensaver(True)
-            if action is not None:
+            if action is not None or mouse.stirred:
                 deadline = clock() + timeout
             if dead:  # на этом пункте кнопка ничего не делает
                 sleep(0.04)
@@ -365,6 +425,7 @@ def choose(splash, xinput, title: str, items: list[str], timeout: float = 120.0,
                 idle_since, deadline = clock(), clock() + timeout  # в плеере можно просидеть долго — это не простой
                 splash.show_menu(title, items, menu.selected, hint, hints, "", False, descriptions, **boxes)  # обратно
                 menu.forget(read_controls(xinput, keyboard))
+                hands = Controls(splash, xinput, keyboard)
                 continue
             if adjust is not None and action in ("ok", "left", "right"):
                 new = adjust(menu.selected, {"left": -1, "right": 1, "ok": 0}[action])
@@ -398,7 +459,7 @@ def choose(splash, xinput, title: str, items: list[str], timeout: float = 120.0,
                 if item_hints and hasattr(splash, "update_hints"):
                     hints = hints_for(menu.selected)
                     splash.update_hints(hints)
-                splash.select(menu.selected)
+                _select(splash, menu.selected, mouse.item is not None)
             sleep(0.04)
         log.info("Меню закрыто: никто ничего не выбрал")
         return None
@@ -418,6 +479,7 @@ def watch(splash, xinput, play: Callable[[Callable[[], None]], bool], keyboard: 
     """Посмотреть заставку (play(then) её запускает и зовёт then под конец); ○ или ✕ — прервать.
     None — дальше снова меню, CANCELLED — закрыли снаружи (RESET, вставили диск): окно гаснет."""
     done = threading.Event()
+    hands = Controls(splash, xinput, keyboard)
     menu = Menu(1, read_controls(xinput, keyboard))
     _cancel.clear()
     _active.set()
@@ -429,7 +491,8 @@ def watch(splash, xinput, play: Callable[[Callable[[], None]], bool], keyboard: 
             if _cancel.is_set():
                 splash.hide()
                 return CANCELLED
-            if menu.feed(read_controls(xinput, keyboard)) in ("ok", "back"):
+            mouse = hands.mouse()
+            if menu.feed(hands.held()) in ("ok", "back") or mouse.press == "back" or mouse.side:
                 return None
             sleep(0.04)
         return None
@@ -442,8 +505,10 @@ def live(splash, xinput, page: dict, tick: Callable[[str | None, set[str]], bool
          keyboard: Callable[[int], bool] = _keyboard, clock: Callable[[], float] = time.monotonic,
          sleep: Callable[[float], None] = time.sleep, timeout: float = 1800.0) -> int | None:
     """Живая страница (дух консоли, мини-игра): page["scene"] рисует себя сама, а сюда приходят кнопки.
-    tick(действие, что зажато) зовётся около ста раз в секунду; True — страницу пора закрыть.
+    tick(действие, что зажато) зовётся около ста раз в секунду; True — страницу пора закрыть. Кнопку «нажала» мышь —
+    среди зажатого есть ещё и "mouse".
     None — закрыли (или страница сломалась), CANCELLED — меню закрыли снаружи."""
+    hands = Controls(splash, xinput, keyboard, wheel=KEYS)
     menu = Menu(1, read_controls(xinput, keyboard))
     splash.show_page(page, "")
     deadline = clock() + timeout
@@ -453,10 +518,12 @@ def live(splash, xinput, page: dict, tick: Callable[[str | None, set[str]], bool
         while clock() < deadline and not page["scene"].failed:
             if _cancel.is_set():
                 return CANCELLED
-            held = read_controls(xinput, keyboard)
+            held, mouse = hands.held(), hands.mouse()
+            if mouse.press or mouse.side:
+                held |= {mouse.press or "ok", "mouse"}
             action = menu.feed(held)
             _press(splash, action)
-            if action is not None:
+            if action is not None or mouse.stirred:
                 deadline = clock() + timeout
             if tick(action, held):
                 _play(splash, "back")
@@ -480,6 +547,7 @@ def read(splash, xinput, pages: list[dict], keyboard: Callable[[int], bool] = _k
     ok_closes — одиночная страница-сообщение: ✕ её тоже закрывает."""
     if not pages:
         return None
+    hands = Controls(splash, xinput, keyboard, wheel=PAGES)
     menu = Menu(1, read_controls(xinput, keyboard))
     index = max(0, min(start, len(pages) - 1))
     if position is not None:
@@ -504,9 +572,12 @@ def read(splash, xinput, pages: list[dict], keyboard: Callable[[int], bool] = _k
         while clock() < deadline:
             if _cancel.is_set():
                 return CANCELLED
-            action = menu.feed(read_controls(xinput, keyboard))
+            held, mouse = hands.held(), hands.mouse()
+            if mouse.press or mouse.side:  # щёлкнули по странице — дальше, в левой трети — назад
+                held |= {mouse.press or ("ok" if ok_closes else mouse.side)}
+            action = menu.feed(held)
             _press(splash, action)
-            if action is not None:
+            if action is not None or mouse.stirred:
                 deadline = clock() + timeout
             turn = action == "right" or (action == "ok" and pages[index].get("kind") != "controls")
             if turn and index < len(pages) - 1:
@@ -534,6 +605,7 @@ def read(splash, xinput, pages: list[dict], keyboard: Callable[[int], bool] = _k
                     if position is not None:
                         position[:] = [index]
                 menu.forget(read_controls(xinput, keyboard))
+                hands = Controls(splash, xinput, keyboard, wheel=PAGES)
                 show(1)
             if position is not None:
                 position[:] = [index]
@@ -548,10 +620,12 @@ def grid(splash, xinput, count: int, cols: int, show: Callable[[int], None], sta
          keyboard: Callable[[int], bool] = _keyboard, clock: Callable[[], float] = time.monotonic,
          sleep: Callable[[float], None] = time.sleep, timeout: float = 1800.0):
     """Сетка превью (снимки экрана): стрелки ходят по сетке, show(номер) рисует её с выбранным.
+    show(номер, True) — на снимок навели мышью: сетка при этом не прокручивается.
     → ("ok" | "square" | "triangle", номер) — что нажали и на чём; None — ○ назад; CANCELLED — закрыли снаружи.
     Пустая сетка (count = 0) тоже показывается (show(0) рисует «пока пусто») — из неё только назад."""
     # Menu листает ↑/↓ на ±1 по кругу; чтобы направление читалось однозначно, держим его «посередине»
     middle = 1 << 20
+    hands = Controls(splash, xinput, keyboard)
     menu = Menu(2 * middle, read_controls(xinput, keyboard), side_repeat=(Menu.REPEAT_DELAY, Menu.REPEAT_EVERY))
     index = max(0, min(start, count - 1))
     show(index)
@@ -563,12 +637,21 @@ def grid(splash, xinput, count: int, cols: int, show: Callable[[int], None], sta
             if _cancel.is_set():
                 return CANCELLED
             menu.selected = middle
-            action = menu.feed(read_controls(xinput, keyboard))
+            held, mouse = hands.held(), hands.mouse(index)
+            action = menu.feed(held | {mouse.press} if mouse.press else held)
             _press(splash, action)
-            if action is not None:
+            if action is not None or mouse.stirred:
                 deadline = clock() + timeout
             moved = index
-            if action == "move":  # ↑/↓ — строка вверх/вниз
+            if mouse.item is not None and action is None:
+                index = max(0, min(mouse.item, count - 1))
+                _play(splash, "move")
+                show(index, True)
+                moved = index
+            elif mouse.steps and count:  # колёсико — по строкам, как ↑/↓
+                rows = max(-(index // cols), min(mouse.steps, (count - 1) // cols - index // cols))
+                moved = min(index + rows * cols, count - 1)
+            elif action == "move":  # ↑/↓ — строка вверх/вниз
                 if menu.selected > middle:
                     last_row = (count - 1) // cols
                     if index // cols < last_row:
@@ -704,6 +787,7 @@ def _player_menu(splash, xinput, music, title, labels, selected, hints, keyboard
 
 def _player_loop(splash, xinput, music, title, labels, selected, hints, keyboard, sleep, clock, view):
     items = labels()
+    hands = Controls(splash, xinput, keyboard)
     menu = Menu(len(items), read_controls(xinput, keyboard), side_repeat=SEEK_REPEAT)
     menu.selected = min(selected, len(items) - 1)
     state = getattr(splash, "_state", None) or {}
@@ -711,23 +795,28 @@ def _player_loop(splash, xinput, music, title, labels, selected, hints, keyboard
         splash.show_menu(title, items, menu.selected, "", hints, "", True)
     else:
         splash.update_items(items)  # тот же экран: подписи могли смениться (заиграл выбранный трек)
-        splash.select(menu.selected)
+        _select(splash, menu.selected, True)
     touched, wide = clock(), False
     while True:
         if _cancel.is_set():
             return CANCELLED
         before = menu.selected
-        action = menu.feed(read_controls(xinput, keyboard))
-        if action is not None:
+        held, mouse = hands.held(), hands.mouse(menu.selected)
+        if mouse.item is not None or mouse.steps:
+            menu.point(menu.selected + mouse.steps if mouse.item is None else mouse.item)
+        action = menu.feed(held | {mouse.press} if mouse.press else held)
+        if action is not None or mouse.stirred:
             touched = clock()
-            if wide and action in VIEW_LEAVE:
+            if wide and (action in VIEW_LEAVE or mouse.stirred):
                 menu.selected, wide = before, False
                 view(False)
+                hands.pointer.forget()
                 sleep(0.04)
                 continue
         elif not wide and music.playing and clock() - touched > VIEW_AFTER:
             wide = bool(view(True))
             touched = clock()
+            hands.pointer.rest()  # список вернёт заметное движение мыши, а не толчок по столу
         _press(splash, action)
         if action == "back":
             _play(splash, "back")
@@ -737,7 +826,9 @@ def _player_loop(splash, xinput, music, title, labels, selected, hints, keyboard
             return CLOSE
         if action == "move":
             _play(splash, "move")
-            splash.select(menu.selected)
+            _select(splash, menu.selected, mouse.item is not None)
+        elif mouse.seek is not None:
+            music.seek_to(mouse.seek)
         elif action == "square":
             music.toggle_pause()
         elif action in ("left", "right"):

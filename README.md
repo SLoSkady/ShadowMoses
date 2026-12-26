@@ -76,6 +76,10 @@ put a disc in the tray, and the matching game starts from an SSD in an emulator,
   the console calls its owner by. Their sounds are optional too: without them the ordinary menu sounds play.
 - **"Controls" page** in the home menu and in the menu over a game: what every button does, next to a
   drawing of a gamepad where the buttons you press light up — so it is also a quick gamepad check.
+- **Keyboard and mouse in the menus:** the arrows, Enter and Esc work like the D-pad, ✕ and ○, and so does a mouse:
+  point at a row and click, the right button goes back, the wheel scrolls, and the hints at the bottom can be clicked
+  too. The hints name the keys while you use them; press a button on the gamepad and its icons are back, without the
+  cursor.
 - A disc that is already in the drive when the program starts does not launch anything (otherwise the
   game would start every time the PC boots). Double-click the tray icon to launch it.
 
@@ -246,6 +250,7 @@ XInput gamepad.
 | `shadowmoses/tray.py` | tray icon, menu, notifications, Windows device messages |
 | `shadowmoses/autoplay.py` | hides the Windows AutoPlay window for the console's discs (`IQueryCancelAutoPlay`) |
 | `shadowmoses/splash.py` | the start-up intro, loading splash and gamepad menus (GDI+, render and decoder threads) |
+| `shadowmoses/mouse.py` | the mouse in the menus: a click becomes a button press |
 | `shadowmoses/covers.py` | the game box on the right of the menu: whose box, when it changes, the turning disc |
 | `shadowmoses/controls.py` | the "Controls" page: what the buttons do and the live drawing of a gamepad |
 | `shadowmoses/player_view.py`, `spectrum.py` | how the music player looks: the CD case, the equalizer, "Now playing" |

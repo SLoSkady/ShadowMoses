@@ -124,7 +124,7 @@ class GridTests(unittest.TestCase):
     def test_edges_and_two_items(self):
         from shadowmoses import picker
         result, shown = self.run_grid(2, [{picker.VK_UP}, {picker.VK_LEFT}, {picker.VK_RIGHT}, {picker.VK_RIGHT},
-                                          {picker.VK_DOWN}, {picker.VK_BACK}])
+                                          {picker.VK_DOWN}, {picker.VK_DELETE}])
         self.assertEqual(shown, [0, 1])            # вверх/влево у края и вправо за последний — на месте
         self.assertEqual(result, ("triangle", 1))
 
@@ -133,7 +133,7 @@ class GridTests(unittest.TestCase):
         self.assertEqual(self.run_grid(5, [{picker.VK_SPACE}], start=3)[0], ("square", 3))
         self.assertIsNone(self.run_grid(5, [{picker.VK_ESCAPE}])[0])
         # пустая сетка открывается («Снимков пока нет»): ✕ / △ / □ ничего не делают, ○ — назад
-        result, shown = self.run_grid(0, [{picker.VK_RETURN}, {picker.VK_BACK}, {picker.VK_SPACE}, {picker.VK_ESCAPE}])
+        result, shown = self.run_grid(0, [{picker.VK_RETURN}, {picker.VK_DELETE}, {picker.VK_SPACE}, {picker.VK_ESCAPE}])
         self.assertIsNone(result)
         self.assertEqual(shown, [0])
 

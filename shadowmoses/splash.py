@@ -24,7 +24,8 @@
     (рамка выбранного пункта, точки «Загрузка») — и выводит его в окно;
   * смена экрана — плавная: старый слой гаснет, новый проявляется и чуть выезжает справа;
     окно появляется и исчезает тоже плавно.
-Окно поверх всех, но не забирает фокус и пропускает щелчки мыши насквозь, поэтому игре не мешает.
+Окно поверх всех, но не забирает фокус, а заставка загрузки ещё и пропускает щелчки мыши насквозь — игре оно не
+мешает. В меню мышь работает (mouse.py): окно отдаёт ей движения и щелчки, а spot() говорит, что под курсором.
 Заставка загрузки сама прячется через несколько секунд, даже если про неё забудут.
 Окно создаётся в главном потоке (там крутится цикл сообщений значка в трее), а показывать
 и прятать его можно из любого потока.
@@ -44,9 +45,9 @@ import wave
 from collections import deque
 from ctypes import wintypes as wt
 from pathlib import Path
-from typing import Iterable
+from typing import Iterable, NamedTuple
 
-from . import APP_NAME, awards, controls, gdip, reader, waveout, wic, winapi
+from . import APP_NAME, awards, controls, gdip, mouse, reader, waveout, wic, winapi
 from .inputblock import BLOCK
 from .gdip import argb
 from .tray import WNDCLASSW
@@ -75,7 +76,10 @@ WS_EX_TOPMOST = 0x00000008
 WS_EX_TRANSPARENT = 0x00000020
 GWL_EXSTYLE = -20
 WM_SETCURSOR, WM_MOUSEACTIVATE = 0x0020, 0x0021
-MA_NOACTIVATEANDEAT = 4
+MA_NOACTIVATE = 3
+WM_MOUSEMOVE, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_RBUTTONDOWN, WM_RBUTTONUP = 0x0200, 0x0201, 0x0202, 0x0204, 0x0205
+WM_MOUSEWHEEL, WM_XBUTTONDOWN, WM_XBUTTONUP = 0x020A, 0x020B, 0x020C
+IDC_ARROW = 32512
 WS_EX_TOOLWINDOW = 0x00000080
 WS_EX_LAYERED = 0x00080000
 WS_EX_NOACTIVATE = 0x08000000
@@ -91,7 +95,8 @@ WM_TIMER = 0x0113
 WM_SPLASH_SHOW = winapi.WM_APP + 21
 WM_SPLASH_HIDE = winapi.WM_APP + 22
 WM_SPLASH_GONE = winapi.WM_APP + 23  # окно догасло — можно прятать
-TIMER_AUTOHIDE = 1
+WM_SPLASH_CURSOR = winapi.WM_APP + 24  # взяли геймпад — курсор убрать
+TIMER_AUTOHIDE, TIMER_CURSOR = 1, 2
 SRCCOPY = 0x00CC0020
 SND_ASYNC, SND_NODEFAULT, SND_MEMORY = 0x1, 0x2, 0x4
 
@@ -143,6 +148,11 @@ NO_SHOTS_HELP = "Зажмите SELECT + R1 в игре на 2 секунды �
 MENU_HINTS = [("назад", "circle"), ("выбрать", "cross")]
 PAGE_HINTS = [("назад", "circle"), ("листать", "lr")]
 PILLS = {"r2": ("R2", 34), "l1r1": ("L1  R1", 60)}
+# Пользуются клавиатурой или мышью — вместо значков геймпада клавиши (какие — picker.read_controls)
+KEY_CAPS = {"circle": "Esc", "cross": "Enter", "triangle": "Del", "square": "Пробел", "r2": "M", "l1r1": "Q  E",
+            "dpad": "← ↑ ↓ →"}
+TAB_WORDS = {"в очередь", "пропустить"}  # △ тут ничего не удаляет: подписана другой своей клавишей — Tab
+HINT_PRESS = {"circle": "back", "cross": "ok", "triangle": "triangle", "square": "square", "r2": "r2"}
 PRESS_SWEEP, PRESS_FADE = 0.16, 0.30  # ✕ на пункте: заливка пробегает по рамке, потом гаснет (как на PS5)
 PRESS_RING = 0.38                     # значок нажатой кнопки внизу вспыхивает, от него расходится кольцо
 PRESS_FILL = argb(110, 170, 210, 255)
@@ -184,10 +194,46 @@ def ease_out(t: float) -> float:
     return 1 - (1 - t) ** 3
 
 
-def scroll_first(count: int, selected: int) -> int:
+def scroll_first(count: int, selected: int, first: int | None = None) -> int:
+    """Какой пункт длинного списка сейчас верхний. first — список держат на месте (выбирают мышью): он сдвинется,
+    только если иначе выбранный пункт не виден."""
     if count <= WHOLE_ROWS:
         return 0
-    return min(max(0, selected - VISIBLE_ROWS // 2), count - VISIBLE_ROWS)
+    if first is None:
+        first = selected - VISIBLE_ROWS // 2
+    else:
+        first = min(max(first, selected - VISIBLE_ROWS + 1), selected)
+    return min(max(0, first), count - VISIBLE_ROWS)
+
+
+def grid_cells(width: int, height: int, count: int, selected: int, cols: int, rows: int,
+               first: int | None = None) -> tuple[int, list[tuple[int, tuple[float, float, float, float]]]]:
+    """Сетка снимков: какая строка сейчас верхняя и видимые клетки — (номер, (x, y, ширина, высота)).
+    first — сетку держат на месте, как и список в scroll_first."""
+    s = scale(width, height)
+    gap, top, bottom = 20 * s, 118 * s, 590 * s
+    cell_h = (bottom - top - (rows - 1) * gap) / rows
+    cell_w = cell_h * 16 / 9
+    left = 80 * s + max(0.0, (width - 160 * s - (cols * cell_w + (cols - 1) * gap)) / 2)
+    row, total = selected // cols, (count + cols - 1) // cols
+    first = row - (rows - 2) if first is None else min(max(first, row - rows + 1), row)
+    first = min(max(0, first), max(0, total - rows))
+    return first, [(n, (left + n % cols * (cell_w + gap), top + (n // cols - first) * (cell_h + gap), cell_w, cell_h))
+                   for n in range(first * cols, min(count, (first + rows) * cols))]
+
+
+class Hint(NamedTuple):
+    """Подсказка кнопки внизу экрана: значок от left до right, за ним слово."""
+
+    word: str
+    kind: str
+    cap: str | None    # надпись на «таблетке» (R2, Enter); None — значок рисованный
+    left: float
+    right: float
+    cx: float          # середина значка
+    word_x: float
+    word_w: float
+    y: float
 
 
 HOME_DESC_GAP = 132  # главное меню: подсказка к пункту на столько выше низа экрана (над «Вставьте диск»)
@@ -198,17 +244,18 @@ def home_desc_y(width: int, height: int) -> float:
     return height - HOME_DESC_GAP * scale(width, height)
 
 
-def menu_rows(width: int, height: int, count: int, selected: int,
-              home: bool = False) -> list[tuple[int, tuple[int, int, int, int]]]:
+def menu_rows(width: int, height: int, count: int, selected: int, home: bool = False,
+              first: int | None = None) -> list[tuple[int, tuple[int, int, int, int]]]:
     """Видимые пункты меню: (номер пункта, прямоугольник рамки). Отдельно — чтобы проверять в тестах.
 
     Шесть пунктов стоят чуть плотнее, а больше не помещается: список прокручивается так, чтобы выбранный был
     виден, и под ним остаётся место для стрелки «есть ещё».
     home — главное меню: подсказка к пункту стоит выше, над «Вставьте диск», и длинный список
     (появился пункт «Играть») поднимается, чтобы нижний пункт не наезжал на неё.
+    first — см. scroll_first.
     """
     s = scale(width, height)
-    first = scroll_first(count, selected)
+    first = scroll_first(count, selected, first)
     rows = []
     shown = count if count <= WHOLE_ROWS else VISIBLE_ROWS
     # ниже нижнего пункта (в единицах 1280 × 720) — подсказка, а в длинном списке ещё и стрелка
@@ -374,6 +421,12 @@ user32.SetTimer.argtypes = [wt.HWND, ctypes.c_size_t, wt.UINT, ctypes.c_void_p]
 user32.SetTimer.restype = ctypes.c_size_t
 user32.KillTimer.argtypes = [wt.HWND, ctypes.c_size_t]
 user32.KillTimer.restype = wt.BOOL
+user32.SetCursor.argtypes = [wt.HANDLE]
+user32.SetCursor.restype = wt.HANDLE
+user32.LoadCursorW.argtypes = [wt.HINSTANCE, ctypes.c_void_p]
+user32.LoadCursorW.restype = wt.HANDLE
+user32.ClipCursor.argtypes = [ctypes.c_void_p]
+user32.ClipCursor.restype = wt.BOOL
 user32.PostMessageW.argtypes = [wt.HWND, wt.UINT, wt.WPARAM, wt.LPARAM]
 HALFTONE = 4
 gdi32.StretchBlt.argtypes = [wt.HDC, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int, wt.HDC,
@@ -890,6 +943,9 @@ class Painter:
         self.on_award = lambda: None   # плашка награды выехала — звук
         self._award_now: tuple | None = None
         self._award_y = float(TOAST_Y)
+        self.keys = False              # подсказки кнопок: True — клавиши, False — значки геймпада
+        self.hover: int | None = None  # на чём курсор мыши (номер в _buttons_at)
+        self._hover_at, self._hover_k = 0, 0.0
 
     def _fit(self, g, text: str, names, size: float, max_width: float):
         """Шрифт, которым текст влезает в ширину: уменьшаем до 60 %, дальше — «…» на конце."""
@@ -1003,6 +1059,8 @@ class Painter:
         with gdip.Graphics(dc) as g:
             for screen, alpha, dx in plan:
                 self._live(g, width, height, screen, now, alpha, dx, dt)
+                if screen is screens[-1]:
+                    self._hovered(g, width, height, scale(width, height), screen, alpha, dx, dt)
             self._status_bar(g, width, scale(width, height), ease(self.status_k) * (1 - saver))
             self._player_part("front", g, width, height, playing, now, 1 - saver)
             if plan:
@@ -1065,6 +1123,14 @@ class Painter:
         self.player.follow(bool(newest.state.get("player")) and info is not None,
                            info is not None and not info.get("paused"), dt)
         return self.player.list_k
+
+    def has_pads(self) -> bool:
+        """Подключён ли хоть один геймпад (не знаем — считаем, что да)."""
+        try:
+            info = self.status()
+        except Exception:
+            return True
+        return bool(info["pads"]) if info and "pads" in info else True
 
     def _player_part(self, part: str, *args) -> None:
         """Новый плеер рисует себя сам. Ошибка в нём меню не мешает: до перезапуска остаётся простая карточка."""
@@ -1268,13 +1334,13 @@ class Painter:
                 self._loading_layer(g, width, height, screen.state)
         screen.layer.trim()
 
-    @staticmethod
-    def _layer_key(state: dict):
+    def _layer_key(self, state: dict):
         # неподвижный слой меню зависит от прокрутки, но не от выбранного пункта
         items = tuple(state.get("items") or ())
         page = id(state.get("page")) if state.get("page") else None
-        return (state.get("title"), state.get("subtitle"), items, scroll_first(len(items), state.get("selected", 0)),
-                tuple(map(tuple, state.get("hints") or ())), page, state.get("pos"), state.get("note"))
+        return (state.get("title"), state.get("subtitle"), items,
+                scroll_first(len(items), state.get("selected", 0), state.get("first")),
+                tuple(map(tuple, state.get("hints") or ())), page, state.get("pos"), state.get("note"), self.keys)
 
     def _chrome_layer(self, g, width, height, bare: bool = False) -> None:
         """Общее для всех меню и неподвижное при переходах: затемнение слева и логотип."""
@@ -1339,13 +1405,23 @@ class Painter:
             return True
         return not state.get("title") and not any(str(i).startswith(PLAY_PREFIX) for i in state.get("items") or ())
 
+    def _rows(self, width: int, height: int, state: dict) -> list[tuple[int, tuple[int, int, int, int]]]:
+        """Видимые пункты этого меню (menu_rows)."""
+        return menu_rows(width, height, len(state["items"]), state.get("selected", 0), home=self._is_home(state),
+                         first=state.get("first"))
+
+    @staticmethod
+    def _hints_of(state: dict) -> list:
+        """Подсказки кнопок этого экрана: [(слово, значок)]."""
+        page = state.get("page") or {}
+        return state.get("hints") or page.get("hints") or (PAGE_HINTS if page else MENU_HINTS)
+
     def _menu_layer(self, g, width, height, state) -> None:
         s = scale(width, height)
         title = state.get("title") or ""
         if title:
             g.text(title, g.font(LIGHT, 30 * s), HINT_COLOR, 80 * s, 150 * s, width - 160 * s, 50 * s)
-        items, selected = state["items"], state.get("selected", 0)
-        rows = menu_rows(width, height, len(items), selected, home=self._is_home(state))
+        items, rows = state["items"], self._rows(width, height, state)
         for i, (left, top, right, bottom) in rows:
             box = right - left - 40 * s
             g.text(items[i], self._fit(g, items[i], LIGHT, 40 * s, box), TEXT_DIM, left + 30 * s, top, box, bottom - top)
@@ -1364,22 +1440,46 @@ class Painter:
             g.text(state["note"], g.font(LIGHT, 26 * s), HINT_COLOR, 80 * s, height - 90 * s, width * 0.6, 50 * s)
         elif self._is_home(state):
             g.text(INSERT_DISC, g.font(LIGHT, 26 * s), HINT_COLOR, 80 * s, height - 90 * s, width * 0.6, 50 * s)
-        self._buttons(g, width, height, s, state.get("hints") or MENU_HINTS)
+        self._buttons(g, width, height, s, self._hints_of(state))
+
+    def _hint_boxes(self, g, width, height, s, hints) -> list[Hint]:
+        """Где стоят подсказки кнопок: справа налево, в порядке hints."""
+        font, small = g.font(LIGHT, 26 * s), g.font(SEMILIGHT, 17 * s)
+        y, x, icon = height - 65 * s, width - 80 * s, 9 * s
+        out = []
+        for word, kind in hints:
+            w = g.measure(word, font)
+            right, cap = x - w - 10 * s, None
+            if self.keys and kind in KEY_CAPS:
+                cap = "Tab" if kind == "triangle" and word in TAB_WORDS else KEY_CAPS[kind]
+                wide = max(26 * s, g.measure(cap, small) + 10 * s)
+            elif kind in PILLS:
+                cap, wide = PILLS[kind][0], PILLS[kind][1] * s
+            else:
+                wide = 3.2 * icon if kind == "lr" else 2 * icon
+            left = right - wide
+            cx = (left + right) / 2 if cap else right - (2 * icon if kind == "lr" else icon)
+            out.append(Hint(word, kind, cap, left, right, cx, x - w, w, y))
+            x = left - 36 * s
+        return out
 
     def _buttons(self, g, width, height, s, hints) -> None:
         """Подсказки кнопок справа внизу: [(слово, значок)], справа налево. Значки рисуем сами —
         не во всех шрифтах они есть: cross ✕, circle ○, triangle △, square □, lr ‹ ›, ud ︿ ﹀, dpad — крестовина,
-        r2 «R2»."""
-        font = g.font(LIGHT, 26 * s)
-        y = height - 65 * s
-        x = width - 80 * s
+        r2 «R2». Пользуются клавиатурой или мышью — вместо них клавиши (KEY_CAPS)."""
+        font, small = g.font(LIGHT, 26 * s), g.font(SEMILIGHT, 17 * s)
         icon = 9 * s
         pen = max(1.5, 2 * s)
-        for word, kind in hints:
-            w = g.measure(word, font)
-            g.text(word, font, HINT_COLOR, x - w, y - 25 * s, w + 4 * s, 50 * s)
-            cx = x - w - 10 * s - icon
-            if kind == "circle":
+        for one in self._hint_boxes(g, width, height, s, hints):
+            kind, cx, y = one.kind, one.cx, one.y
+            g.text(one.word, font, HINT_COLOR, one.word_x, y - 25 * s, one.word_w + 4 * s, 50 * s)
+            if one.cap is not None:  # кнопка-«таблетка» с подписью: R2, L1 R1, Enter
+                bw = one.right - one.left
+                g.rounded(one.left, y - 11 * s, bw, 22 * s, 6 * s, outline=HINT_COLOR, width=pen)
+                # GDI+ ставит по центру всю строку (с местом под хвосты букв), а у «R2» хвостов нет —
+                # без сдвига надпись сидит выше середины рамки
+                g.text(one.cap, small, HINT_COLOR, one.left, y - 11 * s + 1.6 * s, bw, 22 * s, gdip.ALIGN_CENTER)
+            elif kind == "circle":
                 g.ellipse(HINT_COLOR, cx, y, icon, width=pen)
             elif kind == "triangle":
                 top, base = y - icon, y + icon * 0.75
@@ -1390,12 +1490,10 @@ class Painter:
                 g.rounded(cx - icon * 0.85, y - icon * 0.85, icon * 1.7, icon * 1.7, 1.5 * s, outline=HINT_COLOR,
                           width=pen)
             elif kind == "lr":
-                cx -= icon
                 for sx in (-1, 1):
                     tip = cx + sx * icon * 1.4
                     g.line(HINT_COLOR, tip - sx * icon * 0.7, y - icon * 0.8, tip, y, pen)
                     g.line(HINT_COLOR, tip, y, tip - sx * icon * 0.7, y + icon * 0.8, pen)
-                cx -= icon * 0.2
             elif kind == "ud":
                 for sy in (-1, 1):
                     tip = y + sy * icon * 1.35
@@ -1407,41 +1505,101 @@ class Painter:
                     (-arm, -far), (arm, -far), (arm, -arm), (far, -arm), (far, arm), (arm, arm),
                     (arm, far), (-arm, far), (-arm, arm), (-far, arm), (-far, -arm), (-arm, -arm))],
                     outline=HINT_COLOR, width=pen)
-            elif kind in PILLS:  # кнопки-«таблетки» с подписью: R2, L1 R1
-                label, bw = PILLS[kind]
-                bw *= s
-                small = g.font(SEMILIGHT, 17 * s)
-                cx -= bw / 2 - icon
-                g.rounded(cx - bw / 2, y - 11 * s, bw, 22 * s, 6 * s, outline=HINT_COLOR, width=pen)
-                # GDI+ ставит по центру всю строку (с местом под хвосты букв), а у «R2» хвостов нет —
-                # без сдвига надпись сидит выше середины рамки
-                g.text(label, small, HINT_COLOR, cx - bw / 2, y - 11 * s + 1.6 * s, bw, 22 * s, gdip.ALIGN_CENTER)
-                cx -= bw / 2 - icon
             else:
                 g.line(HINT_COLOR, cx - icon, y - icon, cx + icon, y + icon, pen)
                 g.line(HINT_COLOR, cx - icon, y + icon, cx + icon, y - icon, pen)
-            x = cx - icon - 36 * s
 
-    def _hint_spots(self, g, width, height, s, hints) -> dict[str, tuple[float, float]]:
-        """Где стоят значки подсказок кнопок (как их расставляет _buttons): значок → (центр x, центр y)."""
-        font = g.font(LIGHT, 26 * s)
-        y = height - 65 * s
-        x = width - 80 * s
-        icon = 9 * s
-        spots = {}
-        for word, kind in hints:
-            cx = x - g.measure(word, font) - 10 * s - icon
-            if kind == "lr":
-                spots[kind] = (cx - icon, y)
-                cx -= icon * 1.2
-            elif kind in PILLS:
-                bw = PILLS[kind][1] * s
-                spots[kind] = (cx - (bw / 2 - icon), y)
-                cx -= bw - 2 * icon
-            else:
-                spots[kind] = (cx, y)
-            x = cx - icon - 36 * s
-        return spots
+    # --- мышь -------------------------------------------------------------------
+
+    def spot(self, state: dict, width: int, height: int, x: float, y: float) -> mouse.Spot:
+        """Что на этом экране в точке (x, y) и какую кнопку там нажимает щелчок мыши."""
+        nothing = mouse.Spot(mouse.EMPTY, 0, "left" if x < width / 3 else "right")
+        items, page = state.get("items"), state.get("page")
+        if state.get("intro") or not items and not page:
+            return nothing
+        s = scale(width, height)
+        image = gdip.Image.blank(4, 4)  # только чтобы измерить слова
+        try:
+            with gdip.Graphics.on_image(image) as g:
+                for i, (left, top, right, bottom, press) in enumerate(self._buttons_at(g, width, height, s, state)):
+                    if left <= x <= right and top <= y <= bottom:
+                        return mouse.Spot(mouse.HINT, i, press if isinstance(press, str) else self._hint_press(press, x, y))
+                if items:
+                    found = self._item_spot(g, state, width, height, s, x, y)
+                    if found is None and state.get("player") and self.player is not None:
+                        found = self.player.spot(width, s, x, y)
+                    return found or nothing
+        finally:
+            image.close()
+        if page.get("kind") == "grid" and page.get("thumbs"):
+            for i, (left, top, w, h) in self._cells(width, height, page)[1]:
+                if left <= x <= left + w and top <= y <= top + h:
+                    return mouse.Spot(mouse.ITEM, i, "ok")
+        return nothing
+
+    def _buttons_at(self, g, width, height, s, state) -> list[tuple]:
+        """Всё, что нажимается мышью, кроме самих пунктов: (левый край, верх, правый край, низ, что нажмёт —
+        имя кнопки или подсказка, у которой это решает _hint_press)."""
+        out = [(one.left - 12 * s, one.y - 21 * s, one.word_x + one.word_w + 12 * s, one.y + 21 * s, one)
+               for one in self._hint_boxes(g, width, height, s, self._hints_of(state))]
+        if state.get("player") and self.player is not None:
+            out += self.player.buttons(g, width, s)
+        return out
+
+    def _item_spot(self, g, state, width, height, s, x, y) -> mouse.Spot | None:
+        items, rows = state["items"], self._rows(width, height, state)
+        for i, (left, top, right, bottom) in rows:
+            if left <= x <= right and top <= y <= bottom:
+                return mouse.Spot(mouse.ITEM, i, self._row_press(g, items[i], left, right, s, x))
+        left, top, right, _bottom = rows[0][1]
+        if abs(x - (left + right) / 2) <= 60 * s:  # стрелки «есть ещё» над и под списком
+            if rows[0][0] > 0 and top - 34 * s <= y < top:
+                return mouse.Spot(mouse.MORE, 0, "up")
+            if rows[-1][0] < len(items) - 1 and rows[-1][1][3] < y <= rows[-1][1][3] + 34 * s:
+                return mouse.Spot(mouse.MORE, 1, "down")
+        return None
+
+    def _row_press(self, g, text: str, left: float, right: float, s: float, x: float) -> str:
+        """Щелчок по «‹» или «›» у настройки меняет её в эту сторону, по остальной строке — то же, что ✕."""
+        if "‹" not in text or "›" not in text:
+            return "ok"
+        font = self._fit(g, text, LIGHT, 40 * s, right - left - 40 * s)
+        start, arrow = left + 30 * s, g.measure("›", font)
+        for sign, way in (("‹", "left"), ("›", "right")):
+            edge = start + g.measure(text[:text.rindex(sign) + 1], font)
+            if edge - arrow - 14 * s <= x <= edge + 14 * s:
+                return way
+        return "ok"
+
+    @staticmethod
+    def _hint_press(one: Hint, x: float, y: float) -> str | None:
+        """Какую кнопку нажимает щелчок по подсказке. У парных (‹ ›, L1 R1) важно, по какой половине."""
+        if one.kind == "lr":
+            return "left" if x < one.cx else "right"
+        if one.kind == "l1r1":
+            return "l1" if x < one.cx else "r1"
+        if one.kind == "ud":
+            return "up" if y < one.y else "down"
+        return HINT_PRESS.get(one.kind)
+
+    @staticmethod
+    def _cells(width: int, height: int, page: dict):
+        return grid_cells(width, height, len(page["thumbs"]), page.get("selected", 0), page.get("cols", 4),
+                          page.get("rows", 3), page.get("first"))
+
+    def _hovered(self, g, width, height, s, screen, alpha, dx, dt) -> None:
+        """Кнопка под курсором — в рамке: видно, что её можно нажать."""
+        at = self.hover
+        if at is not None:
+            self._hover_at = at
+        self._hover_k += ((at is not None) - self._hover_k) * (1 - math.exp(-16 * dt))
+        if self._hover_k < 0.02 or not screen.is_menu and not screen.is_page:
+            return
+        buttons, k = self._buttons_at(g, width, height, s, screen.state), self._hover_k * alpha
+        if self._hover_at < len(buttons):
+            left, top, right, bottom, _press = buttons[self._hover_at]
+            g.rounded(left + dx, top, right - left, bottom - top, 10 * s, fill=_mul_alpha(SELECT_FILL, k),
+                      outline=_mul_alpha(SELECT_LINE, k), width=max(1.0, 1.5 * s))
 
     def _press_feedback(self, g, width, height, s, screen, now, alpha, dx) -> None:
         """Отклик на нажатие: значок кнопки внизу вспыхивает и от него расходится кольцо; на ✕ / △ / □
@@ -1453,19 +1611,22 @@ class Painter:
         if t < 0 or t > max(PRESS_RING, PRESS_SWEEP + PRESS_FADE):
             return
         state = screen.state
-        page = state.get("page") or {}
-        hints = state.get("hints") or page.get("hints") or (MENU_HINTS if screen.is_menu else PAGE_HINTS)
-        spot = self._hint_spots(g, width, height, s, hints).get(kind)
-        if spot is not None and t < PRESS_RING:
+        hints = self._hint_boxes(g, width, height, s, self._hints_of(state)) if t < PRESS_RING else []
+        one = next((hint for hint in hints if hint.kind == kind), None)
+        if one is not None:
             p = t / PRESS_RING
-            cx, cy = spot[0] + dx, spot[1]
-            glow = (1 - p) ** 2
-            g.ellipse(_mul_alpha(argb(150, 190, 220, 255), glow * alpha), cx, cy, 15 * s)
-            g.ellipse(_mul_alpha(argb(200, 200, 230, 255), (1 - p) * alpha), cx, cy, (14 + 16 * ease_out(p)) * s,
-                      width=max(1.0, 2 * s))
+            glow, ring = _mul_alpha(argb(150, 190, 220, 255), (1 - p) ** 2 * alpha), argb(200, 200, 230, 255)
+            ring, pen, wide = _mul_alpha(ring, (1 - p) * alpha), max(1.0, 2 * s), (one.right - one.left) / 2
+            if one.cap is not None and wide > 15 * s:  # длинная клавиша: вспыхивает вся
+                g.rounded(one.left + dx, one.y - 11 * s, 2 * wide, 22 * s, 6 * s, fill=glow)
+                far = 10 * ease_out(p) * s
+                g.rounded(one.left - far + dx, one.y - 11 * s - far, 2 * (wide + far), 22 * s + 2 * far, 6 * s + far,
+                          outline=ring, width=pen)
+            else:
+                g.ellipse(glow, one.cx + dx, one.y, 15 * s)
+                g.ellipse(ring, one.cx + dx, one.y, (14 + 16 * ease_out(p)) * s, width=pen)
         if screen.is_menu and kind in ("cross", "triangle", "square"):
-            items, selected = state["items"], state.get("selected", 0)
-            row = dict(menu_rows(width, height, len(items), selected, home=self._is_home(state))).get(selected)
+            row = dict(self._rows(width, height, state)).get(state.get("selected", 0))
             if row is None:
                 return
             left, top, right, bottom = row
@@ -1476,20 +1637,6 @@ class Painter:
             w = max(20 * s, (right - left) * fill)
             g.rounded(left + dx, screen.highlight_y if screen.highlight_y is not None else top, w, bottom - top,
                       10 * s, fill=_mul_alpha(PRESS_FILL, fade * alpha))
-
-    def _buttons_width(self, g, s, hints) -> float:
-        """Ширина ряда подсказок кнопок (как его рисует _buttons)."""
-        font = g.font(LIGHT, 26 * s)
-        icon = 9 * s
-        total = 0.0
-        for word, kind in hints:
-            extra = 2 * icon
-            if kind == "lr":
-                extra += icon * 1.2
-            elif kind in PILLS:
-                extra += PILLS[kind][1] * s - 2 * icon
-            total += g.measure(word, font) + 10 * s + extra + 36 * s
-        return total
 
     def _description(self, g, width, height, s, screen, now, alpha, dx) -> None:
         """Подсказка к выбранному пункту — над «Вставьте диск» (или внизу, если этой строки нет)."""
@@ -1507,7 +1654,7 @@ class Painter:
         else:
             # подменю: в нижней строке, но не дальше начала подсказок кнопок справа
             y = height - 90 * s
-            left_of_hints = width - 80 * s - self._buttons_width(g, s, state.get("hints") or MENU_HINTS)
+            left_of_hints = self._hint_boxes(g, width, height, s, self._hints_of(state))[-1].left - 36 * s
             w = min(width * 0.58, left_of_hints - 80 * s - 40 * s)
         text = texts[selected]
         g.text(text, self._fit(g, text, LIGHT, 26 * s, w), _mul_alpha(DESC_COLOR, k), 80 * s + dx, y, w, 50 * s)
@@ -1552,7 +1699,7 @@ class Painter:
             self._page_images(g, s, page.get("images", []))
         if state.get("pos"):
             g.text(state["pos"], g.font(LIGHT, 26 * s), HINT_COLOR, 80 * s, height - 90 * s, 300 * s, 50 * s)
-        self._buttons(g, width, height, s, state.get("hints") or page.get("hints") or PAGE_HINTS)
+        self._buttons(g, width, height, s, self._hints_of(state))
 
     def _photo(self, g, width, height, s, page) -> None:
         """Снимок экрана из галереи: почти на весь экран (по центру, с сохранением пропорций), подпись под ним."""
@@ -1590,24 +1737,16 @@ class Painter:
             g.text(NO_SHOTS_HELP, g.font(LIGHT, 26 * s), HINT_COLOR, 80 * s, height / 2 + 10 * s, width - 160 * s,
                    44 * s, gdip.ALIGN_CENTER)
             return
-        gap = 20 * s
-        area_top, area_bottom = 118 * s, 590 * s
-        cell_h = (area_bottom - area_top - (rows - 1) * gap) / rows
-        cell_w = cell_h * 16 / 9
-        grid_w = cols * cell_w + (cols - 1) * gap
-        left = 80 * s + max(0.0, (width - 160 * s - grid_w) / 2)
+        first, cells = self._cells(width, height, page)
         total_rows = (len(thumbs) + cols - 1) // cols
-        first = min(max(0, selected // cols - (rows - 2)), max(0, total_rows - rows))
         if first > 0 or first + rows < total_rows:  # стрелки «есть ещё» справа от сетки
-            cx = left + grid_w + 30 * s
+            cx = cells[0][1][0] + cols * cells[0][1][2] + (cols - 1) * 20 * s + 30 * s
             arrow = max(1.5, 2 * s)
-            for show, y, d in ((first > 0, area_top + 12 * s, -1), (first + rows < total_rows, area_bottom - 12 * s, 1)):
+            for show, y, d in ((first > 0, 130 * s, -1), (first + rows < total_rows, 578 * s, 1)):
                 if show:
                     g.line(HINT_COLOR, cx - 12 * s, y - 6 * d * s, cx, y + 6 * d * s, arrow)
                     g.line(HINT_COLOR, cx, y + 6 * d * s, cx + 12 * s, y - 6 * d * s, arrow)
-        for n in range(first * cols, min(len(thumbs), (first + rows) * cols)):
-            r, c = n // cols - first, n % cols
-            x, y = left + c * (cell_w + gap), area_top + r * (cell_h + gap)
+        for n, (x, y, cell_w, cell_h) in cells:
             g.rounded(x, y, cell_w, cell_h, 6 * s, fill=argb(120, 0, 0, 0))
             image = gdip.Image.load(thumbs[n]) if thumbs[n] else None
             if image is not None:
@@ -1676,7 +1815,7 @@ class Painter:
         state = screen.state
         if screen.is_menu:
             items, selected = state["items"], state.get("selected", 0)
-            row = dict(menu_rows(width, height, len(items), selected, home=self._is_home(state))).get(selected)
+            row = dict(self._rows(width, height, state)).get(selected)
             if row is None:
                 return
             left, top, right, bottom = row
@@ -1699,7 +1838,7 @@ class Painter:
             self._medal(g, width, s, screen, now, alpha)
             return
         if screen.is_page:
-            if state["page"].get("kind") == "controls":
+            if state["page"].get("kind") == "controls" and not state["page"].get("mouse"):
                 self._pad_picture.follow(self.pad, dt)
                 cx, cy, k = controls.place(width, height, s)
                 self._pad_picture.live(g, cx + dx, cy, k, alpha)
@@ -1720,12 +1859,12 @@ class Painter:
                           top + 170 * s, 5 * s)
 
 
-    @staticmethod
-    def _scene(g, width, height, s, scene, now, dt, alpha) -> None:
+    def _scene(self, g, width, height, s, scene, now, dt, alpha) -> None:
         """Живая страница: дух консоли, мини-игра. Ошибка в ней меню не мешает: picker.live() её закроет."""
         if scene.failed:
             return
         try:
+            scene.typing = self.keys
             scene.live(g, width, height, s, now, dt, alpha)
         except Exception:
             log.exception("Живая страница сломалась")
@@ -1811,6 +1950,12 @@ def _mul_alpha(color: int, k: float) -> int:
 Screen.layer_key = None  # заполняется при первой отрисовке
 
 
+def _cursor() -> tuple[int, int]:
+    point = wt.POINT()
+    user32.GetCursorPos(ctypes.byref(point))
+    return point.x, point.y
+
+
 class Splash:
     CLASS_NAME = "ShadowMosesSplash"
 
@@ -1854,6 +1999,9 @@ class Splash:
         self._render_thread: threading.Thread | None = None
         self._size = (0, 0)
         self._alpha = 0  # текущая прозрачность окна (0–255)
+        self.mouse = mouse.Mouse()
+        self.mouse.on_rest = lambda: self.hwnd and user32.PostMessageW(self.hwnd, WM_SPLASH_CURSOR, 0, 0)
+        self._arrow = user32.LoadCursorW(None, ctypes.c_void_p(IDC_ARROW))
 
     def _backdrop_decoder(self) -> FrameDecoder:
         # фон — 30 кадров/с (у кубиков — каждый второй из 60): ровно и без рывков, а меню и переходы — 60 кадров/с
@@ -1996,7 +2144,9 @@ class Splash:
         style = user32.GetWindowLongW(self.hwnd, GWL_EXSTYLE)
         style = style & ~WS_EX_TRANSPARENT if on else style | WS_EX_TRANSPARENT
         user32.SetWindowLongW(self.hwnd, GWL_EXSTYLE, style)
+        self.mouse.place(*_cursor())
         if on:
+            user32.ClipCursor(None)  # игра под меню могла запереть курсор у себя в окне
             BLOCK.start()
         else:
             BLOCK.stop()
@@ -2052,9 +2202,13 @@ class Splash:
         self._update(hints=list(hints))
 
     def update_page(self, page: dict, pos: str) -> None:
-        """Сменить страницу на месте, без перехода (сетка снимков: рамка выбора переехала)."""
+        """Сменить страницу на месте, без перехода (сетка снимков: рамка выбора переехала).
+        page["still"] — снимок выбрали мышью: сетка остаётся на месте."""
         if not self.hwnd:
             return
+        before = self._state.get("page")
+        if page.get("still") and before and before.get("thumbs"):
+            page = {**page, "first": self._painter._cells(*self._size, before)[0]}
         with self._lock:
             screen = self._screens[-1] if self._screens and self._screens[-1].is_page else None
             if screen is not None:
@@ -2123,8 +2277,33 @@ class Splash:
         finally:
             image.close()
 
-    def select(self, selected: int) -> None:
-        self._update(selected=selected)
+    def select(self, selected: int, still: bool = False) -> None:
+        """Перевести рамку на другой пункт. still — длинный список остаётся на месте (навели мышью)."""
+        state = self._state
+        first = scroll_first(len(state["items"]), state["selected"], state.get("first")) if still else None
+        self._update(selected=selected, first=first)
+
+    # --- мышь (mouse.Pointer) ---
+
+    def spot(self, x: int, y: int) -> mouse.Spot | None:
+        """Что под курсором на открытом экране. None — ничего не открыто или идёт заставка простоя."""
+        if not self._visible or self._saver_on or self._size == (0, 0):
+            return None
+        return self._painter.spot(self._state, *self._size, x, y)
+
+    def hover(self, index: int | None) -> None:
+        """Курсор на кнопке с таким номером (None — ни на одной)."""
+        self._painter.hover = index
+
+    def show_keys(self, on: bool) -> None:
+        """Подсказки внизу: True — клавиши (взяли клавиатуру или мышь), False — кнопки геймпада."""
+        if self._painter.keys == on:
+            return
+        self._painter.keys = on
+        with self._lock:
+            screen = self._screens[-1] if self._screens and self._visible else None
+        if screen is not None and (screen.is_menu or screen.is_page) and self._size != (0, 0):
+            self._painter.prepare(screen, *self._size)
 
     def update_items(self, items: list[str], note: str | None = None, descriptions: list[str] | None = None) -> None:
         """Сменить подписи пунктов (и строку внизу, подсказки) на месте — без перехода между экранами."""
@@ -2219,6 +2398,8 @@ class Splash:
             self.hwnd = None
 
     def _set_state(self, state: dict) -> None:
+        if not self._visible or self._state.get("intro"):  # меню только открывается: чьи подсказки в нём показать
+            self._painter.keys = not self._painter.has_pads()
         screen = Screen(state, since=0.0)
         size = self._size if self._size != (0, 0) else \
             (user32.GetSystemMetrics(SM_CXSCREEN), user32.GetSystemMetrics(SM_CYSCREEN))
@@ -2278,6 +2459,9 @@ class Splash:
                 user32.SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, width, height, SWP_NOACTIVATE | SWP_SHOWWINDOW)
                 self._wake.set()
                 return 0
+            if msg == WM_SPLASH_CURSOR or msg == WM_TIMER and wparam == TIMER_CURSOR:
+                self._cursor_gone(hwnd)
+                return 0
             if msg in (WM_SPLASH_HIDE, WM_TIMER):
                 user32.KillTimer(hwnd, TIMER_AUTOHIDE)
                 with self._lock:
@@ -2303,10 +2487,12 @@ class Splash:
             if msg == WM_ERASEBKGND:
                 return 1  # фон рисует поток отрисовки — без мигания
             if msg == WM_MOUSEACTIVATE:
-                return MA_NOACTIVATEANDEAT  # клик по меню не активирует окно и никуда не уходит
+                return MA_NOACTIVATE  # щелчок достаётся меню, но окно не активирует
             if msg == WM_SETCURSOR:
-                user32.SetCursor(None)  # над меню курсора нет — как на консоли
+                user32.SetCursor(self._arrow if self._cursor_wanted() else None)  # без мыши курсора нет — как на консоли
                 return 1
+            if WM_MOUSEMOVE <= msg <= WM_XBUTTONUP:
+                return self._mouse_message(hwnd, msg, wparam, lparam)
             if msg == WM_PAINT:
                 ps = PAINTSTRUCT()
                 user32.BeginPaint(hwnd, ctypes.byref(ps))
@@ -2316,6 +2502,40 @@ class Splash:
         except Exception:
             log.exception("Ошибка заставки")
         return user32.DefWindowProcW(hwnd, msg, wparam, lparam)
+
+    def _mouse_message(self, hwnd, msg, wparam, lparam) -> int:
+        """Мышь над меню: всё, что с ней делают, забирает mouse.Mouse. Дальше — в окна под меню — не уходит ничего."""
+        x, y = ctypes.c_short(lparam & 0xFFFF).value, ctypes.c_short(lparam >> 16 & 0xFFFF).value
+        high = ctypes.c_short(wparam >> 16 & 0xFFFF).value
+        shown = False
+        if msg == WM_MOUSEMOVE:
+            shown = self.mouse.moved(x, y)
+        elif msg in (WM_LBUTTONDOWN, WM_RBUTTONDOWN):
+            self.mouse.pressed("left" if msg == WM_LBUTTONDOWN else "right", x, y)
+        elif msg in (WM_LBUTTONUP, WM_RBUTTONUP):
+            shown = self.mouse.released("left" if msg == WM_LBUTTONUP else "right", x, y)
+        elif msg == WM_MOUSEWHEEL:
+            self.mouse.wheel(high)
+        elif msg in (WM_XBUTTONDOWN, WM_XBUTTONUP):
+            if high == 1:  # боковая кнопка «назад»
+                (self.mouse.pressed if msg == WM_XBUTTONDOWN else self.mouse.released)("side", x, y)
+            return 1
+        if shown and self._cursor_wanted():
+            user32.SetCursor(self._arrow)
+            user32.SetTimer(hwnd, TIMER_CURSOR, 250, None)  # мышь положат — курсор надо будет убрать
+        return 0
+
+    def _cursor_wanted(self) -> bool:
+        return self._blocking and self.mouse.visible and not self._saver_on and not self._state.get("intro")
+
+    def _cursor_gone(self, hwnd) -> None:
+        """Мышь отложили — курсор исчезает (если он над меню, а не на втором мониторе)."""
+        if self._cursor_wanted():
+            return
+        user32.KillTimer(hwnd, TIMER_CURSOR)
+        x, y = _cursor()
+        if self._blocking and 0 <= x < self._size[0] and 0 <= y < self._size[1]:
+            user32.SetCursor(None)
 
     # --- поток отрисовки ------------------------------------------------------
 

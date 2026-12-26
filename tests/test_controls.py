@@ -20,6 +20,8 @@ class PagesTests(unittest.TestCase):
         self.assertEqual(BUTTONS | {"l3", "r3"}, set(gamepad.BUTTONS) | {"l2", "r2"})
         for page in controls.pages():
             self.assertLessEqual(page["lit"] - {"+", "/"}, BUTTONS)
+            if page.get("mouse"):
+                continue
             for keys_, text in page.get("rows", ()):
                 self.assertLessEqual(set(keys_) - {"+", "/"}, BUTTONS)
                 self.assertTrue(text)
@@ -29,6 +31,21 @@ class PagesTests(unittest.TestCase):
         self.assertIn(f"{gamepad.MENU_HOLD} секунды".replace(".", ","), rows[0][1])
         self.assertEqual([set(k) - {"+"} for k, _t in rows],
                          [{"select", "start"}, {"select", "r1"}, {"select", "l1", "r1"}])
+
+    def test_keyboard_page_tells_the_truth(self):
+        """Клавиши на странице — те же, что в подсказках внизу экрана, и делают то, что написано."""
+        page = next(page for page in controls.pages() if page.get("mouse"))
+        rows = {keys_[0]: text for keys_, text in page["rows"]}
+        does = {"up": "up", "left": "left", "Enter": "ok", "Esc": "back", "Del": "triangle", "M": "r2"}
+        self.assertEqual(set(rows), set(does))
+        codes = {"up": picker.VK_UP, "left": picker.VK_LEFT, "Enter": picker.VK_RETURN, "Esc": picker.VK_ESCAPE,
+                 "Del": picker.VK_DELETE, "M": picker.VK_M}
+        for name, action in does.items():
+            self.assertEqual(picker.read_controls(None, lambda vk: vk == codes[name]), {action})
+        caps = splash.KEY_CAPS
+        self.assertEqual([caps["cross"], caps["circle"], caps["triangle"], caps["r2"]], ["Enter", "Esc", "Del", "M"])
+        for word in (caps["square"].lower(), *caps["l1r1"].split(), "Tab"):
+            self.assertIn(word, rows["M"])
 
     def test_gamepad_stands_between_text_and_edges(self):
         for width, height in SCREENS:
@@ -93,7 +110,7 @@ class PictureTests(unittest.TestCase):
         image = DibImage(width, height)
         self.addCleanup(image.close)
         screen = Screen({"title": "", "subtitle": "", "items": [], "selected": 0, "page": controls.pages()[1],
-                         "pos": "2 / 4"}, splash.clock() - 9)
+                         "pos": "2 / 5"}, splash.clock() - 9)
         painter.prepare(screen, width, height)
         self.addCleanup(screen.close)
         cx, cy, k = controls.place(width, height, 1.0)
@@ -190,7 +207,7 @@ class ReadTests(unittest.TestCase):
     def test_presses_are_shown_and_cross_does_not_turn_the_page(self):
         pad, window = self.Pad([picker.BUTTON_A, picker.DPAD_RIGHT, picker.BUTTON_A, picker.DPAD_LEFT]), self.Splash()
         self.assertIsNone(picker.read(window, pad, controls.pages(), keyboard=lambda vk: False, sleep=pad.sleep))
-        self.assertEqual(window.pages, [("1 / 4", 1), ("2 / 4", 1), ("1 / 4", -1)])
+        self.assertEqual(window.pages, [("1 / 5", 1), ("2 / 5", 1), ("1 / 5", -1)])
         for name in ("cross", "right", "left"):
             self.assertIn({name}, window.pads)
 
@@ -204,7 +221,7 @@ class ReadTests(unittest.TestCase):
         keyboard, sleep = keys([{picker.VK_RIGHT}, {picker.VK_ESCAPE}])
         window = self.Splash()
         self.assertIsNone(picker.read(window, None, controls.pages(), keyboard=keyboard, sleep=sleep))
-        self.assertEqual(window.pages, [("1 / 4", 1), ("2 / 4", 1)])
+        self.assertEqual(window.pages, [("1 / 5", 1), ("2 / 5", 1)])
 
 
 class MenuItemTests(unittest.TestCase):

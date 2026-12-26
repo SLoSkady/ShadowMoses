@@ -1103,9 +1103,11 @@ class TanksScene:
     что случилось — забирают из events (для звуков, вибрации и рекордов)."""
 
     failed = False
+    typing = False                         # подсказки меню сейчас — клавиши, а не кнопки геймпада (ставит splash)
     _arts: dict[tuple, gdip.Image] = {}    # танки, кирпичи, вода… нарисованы по одному разу и общие для всех открытий
     _size: tuple = ()
     _drawn: tuple = ()                     # какое поле сейчас на картинке
+    _place: tuple = (0, 0, 0.0)            # где на экране карточки первого экрана: середина, верх поля и масштаб
     _count = itertools.count()
 
     def __init__(self, game: Game, reached: int = 0):
@@ -1723,8 +1725,8 @@ class TanksScene:
             if not self.pads[n]:
                 g.text("нет геймпада", g.font(LIGHT, 21 * s), a(SOFT, 0.45), tx, y + 24 * s, w, 30 * s)
                 return
-            self._cross(g, tx + 9 * s, y + 39 * s, 8 * s, a, glow)
-            g.text("— вступить в бой", g.font(LIGHT, 21 * s), a(hue, glow), tx + 22 * s, y + 24 * s, w, 30 * s)
+            wide = self._sign(g, n, tx + 9 * s, y + 39 * s, 8 * s, a, glow)
+            g.text("— вступить в бой", g.font(LIGHT, 21 * s), a(hue, glow), tx + 22 * s + wide, y + 24 * s, w, 30 * s)
             return
         g.text(f"Игрок {n + 1}", g.font(LIGHT, 26 * s), a(hue), tx, y - 4 * s, 150 * s, 34 * s)
         total = sum(player.kills.values())
@@ -1734,10 +1736,8 @@ class TanksScene:
             mate = game.players[1 - n]
             lend = mate.joined and mate.lives > 1
             word = "— взять запасной" if lend else "танки кончились"
-            if lend:
-                self._cross(g, tx + 9 * s, y + 39 * s, 8 * s, a, 1.0)
-            g.text(word, g.font(LIGHT, 21 * s), a(hue if lend else SOFT, 0.95), tx + (22 if lend else 0) * s, y + 24 * s,
-                   w, 30 * s)
+            wide = 22 * s + self._sign(g, n, tx + 9 * s, y + 39 * s, 8 * s, a, 1.0) if lend else 0
+            g.text(word, g.font(LIGHT, 21 * s), a(hue if lend else SOFT, 0.95), tx + wide, y + 24 * s, w, 30 * s)
             return
         shown = min(player.lives, 5)
         for i in range(shown):                                 # танки: сколько осталось вместе с этим
@@ -1748,12 +1748,19 @@ class TanksScene:
         for i in range(look[2]):
             _star(g, x + (186 + i * 19) * s, y + 39 * s, 8 * s, a(WARM))
 
-    @staticmethod
-    def _cross(g, x, y, r, a, k: float) -> None:
-        """Кнопка ✕."""
-        g.ellipse(a((132, 178, 242), 0.9 * k), x, y, r, width=r * 0.2)
+    def _sign(self, g, n: int, x, y, r, a, k: float) -> float:
+        """Что нажать игроку n: кнопка ✕, а первому, если он с клавиатурой, — Enter. Возвращает, насколько знак шире ✕."""
+        ink, faint = a((132, 178, 242), k), a((132, 178, 242), 0.9 * k)
+        if self.typing and n == 0:
+            font = g.font(SEMILIGHT, 1.9 * r)
+            w = g.measure("Enter", font) + 1.1 * r
+            g.rounded(x - r, y - 1.2 * r, w, 2.4 * r, 0.6 * r, outline=faint, width=0.2 * r)
+            g.text("Enter", font, ink, x - r, y - 1.03 * r, w, 2.4 * r, gdip.ALIGN_CENTER)
+            return w - 2 * r
+        g.ellipse(faint, x, y, r, width=r * 0.2)
         for way in (-1, 1):
-            g.line(a((132, 178, 242), k), x - r * 0.42, y - r * 0.42 * way, x + r * 0.42, y + r * 0.42 * way, r * 0.26)
+            g.line(ink, x - r * 0.42, y - r * 0.42 * way, x + r * 0.42, y + r * 0.42 * way, r * 0.26)
+        return 0.0
 
     def _duel_board(self, g, x, w, s, a, alpha: float) -> None:
         game = self.game
@@ -1876,6 +1883,7 @@ class TanksScene:
     def _choice(self, g, fx, fy, w, high, s, now, a, alpha: float) -> None:
         """Две карточки: «Вместе» и «Дуэль»."""
         game, unit = self.game, high / 468.0
+        self._place = fx + w / 2, fy, unit
         for i, (title, note) in enumerate((("Вместе", "защитить приставку"), ("Дуэль", "друг против друга"))):
             chosen = 1 - abs(self._side - i)
             size = (0.93 + 0.07 * chosen) * unit
@@ -1901,6 +1909,12 @@ class TanksScene:
         for n in (0, 1):
             self._ready(g, n, fx + w / 2 + (n * 2 - 1) * 158 * unit, fy + 412 * unit, unit, a, alpha)
 
+    def card(self, x: float, y: float) -> int:
+        """На какой карточке точка экрана (навели мышь): −1 — «Вместе», 1 — «Дуэль», 0 — мимо."""
+        middle, top, unit = self._place
+        side = 1 if x > middle else -1
+        return side if abs(x - middle - side * 158 * unit) < 146 * unit and abs(y - top - 176 * unit) < 150 * unit else 0
+
     def _ready(self, g, n: int, cx, cy, unit, a, alpha: float) -> None:
         """Кто готов: танк игрока и что ему нажать."""
         player, hue, h = self.game.players[n], HUES[n], self._size[0]
@@ -1918,11 +1932,10 @@ class TanksScene:
             word = "— готов" if self.game.mode == DUEL else "— начать" if n == 0 else "— вступить"
             cross = True
         beat = 0.8 + 0.2 * math.sin(self._t * 4 + n)
-        if cross:
-            self._cross(g, left + 12 * unit, cy + 14 * unit, 9 * unit, a, beat)
+        wide = 26 * unit + self._sign(g, n, left + 12 * unit, cy + 14 * unit, 9 * unit, a, beat) if cross else 0
         g.text(word, g.font(LIGHT, 22 * unit), a(SOFT if not player.joined else TEXT,
                                                  0.95 if player.joined else beat if cross else 0.5),
-               left + (26 if cross else 0) * unit, cy - 2 * unit, 200 * unit, 32 * unit)
+               left + wide, cy - 2 * unit, 200 * unit, 32 * unit)
 
     def _sketch_team(self, g, cx, cy, h: int, k: float, live: float) -> None:
         """Картинка на карточке: приставка, два танка по бокам и враги сверху."""
@@ -2378,7 +2391,8 @@ def play(splash, xinput, live, best: int = 0, on_score: Callable[[int], None] = 
     sound = sound or (lambda name, gain=1.0: plain(name))
     pads = Pads(xinput, order, keyboard or picker._keyboard, clock)
     state = {"shown": scene.hints, "level": scene.reached, "fire": [True, True], "start": [True, True], "held": set(),
-             "told": 0}
+             "told": 0, "mouse": None}
+    mouse = getattr(splash, "mouse", None)
     page = {"kind": "scene", "scene": scene, "hints": scene.hints}
 
     def tell(cleared: bool) -> None:
@@ -2418,6 +2432,14 @@ def play(splash, xinput, live, best: int = 0, on_score: Callable[[int], None] = 
             elif one.start and not state["start"][n]:
                 scene.keys.append(("pause",))
             state["fire"][n], state["start"][n] = one.fire, one.start
+        at = mouse.at if mouse is not None and mouse.awake else None
+        if at != state["mouse"]:
+            state["mouse"] = at
+            side = scene.card(*at) if at and game.state == MENU else 0
+            if side:                                              # навели на карточку — выбрали её
+                scene.keys.append(("side", side))
+        if action == "ok" and "mouse" in held and not fighting:   # геймпады и клавиши уже прочитаны выше
+            scene.keys.append(("ok", 0))
         if action == "back":
             if not fighting:
                 return True

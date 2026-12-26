@@ -1,6 +1,7 @@
-"""Страница «Управление»: какие кнопки что делают и живой рисунок геймпада — нажатые кнопки на нём загораются.
+"""Страницы «Управление»: какие кнопки что делают и живой рисунок геймпада — нажатые кнопки на нём загораются.
 
 Так страница заодно проверяет геймпад: жмёшь кнопку или двигаешь стик — видно, дошло ли до программы.
+Есть и страница про клавиатуру и мышь: ими меню управляют, когда геймпада нет под рукой.
 Рисунок целиком векторный: размеры — в миллиметрах настоящего геймпада, середина в точке (0, 0), вверх — плюс.
 """
 
@@ -42,15 +43,25 @@ PAGES = [
         (("r2",), "Закрыть плеер, музыка играет дальше"),
     ]),
 ]
+KEYS_TITLE = "Клавиатура и мышь"
+KEYS = [
+    (("up", "/", "down"), "Выбрать пункт"),
+    (("Enter",), "Открыть или подтвердить"),
+    (("Esc",), "Назад"),
+    (("left", "/", "right"), "Изменить настройку, перелистнуть страницу"),
+    (("Del",), "В «Статистике»: обнулить или удалить"),
+    (("M",), "Плеер. В нём пробел — пауза, Q и E — другой трек, Tab — в «Мою очередь»"),
+]
 HELP_TITLE = "Если что-то не так"
 HELP = [
     ("Игра запустилась, но её не видно", "На клавиатуре: Alt + Tab и выбрать окно игры."),
     ("Игра зависла", "RESET, потом «Выйти из игры». Дальше — «Играть» в меню: она запустится заново."),
     ("Геймпад не отвечает", "Вынуть его из гнезда и вставить снова. На этих страницах видно, какие нажатия доходят."),
     ("Консоль сама отключается", "Воткнуть её кабели в другие разъёмы компьютера — надёжнее всего в те, что сзади."),
-    ("Геймпада нет под рукой", "Меню слушается и клавиатуры: стрелки, Enter и Esc."),
+    ("Геймпада нет под рукой", "Подойдут клавиатура или мышь — см. прошлую страницу."),
 ]
 CAPTION = "Нажмите любую кнопку — она загорится"
+MOUSE_CAPTION = ("Сдвиньте мышь — появится курсор.", "Подсказки внизу экрана тоже нажимаются.")
 
 LINE = argb(170, 190, 215, 250)        # контуры
 LINE_DIM = argb(105, 190, 215, 250)
@@ -80,12 +91,17 @@ FACE = {"triangle": (0, 1), "cross": (0, -1), "square": (-1, 0), "circle": (1, 0
 FACE_WAY, FACE_R = 12.0, 5.9
 SMALL = {SELECT: (-11.5, 14.0), START: (11.5, 14.0)}
 PAD_WIDTH, PAD_TOP, PAD_BOTTOM = 162.0, 58.0, -50.0
+# Мышь: правая половина контура, как HALF, и правая кнопка (левая — её отражение)
+MOUSE_HALF = [(0, 50), (19, 50), (30, 37), (31, 17), (33, 2), (33, -12), (31, -23), (28, -42), (14, -50), (0, -50)]
+MOUSE_BUTTON = [(0, 50), (19, 50), (30, 37), (31, 17), (31.4, 14), (31.7, 11), (31.9, 8), (20, 4), (8, 3), (0, 3),
+                (0, 20), (0, 35), (0, 50)]
 
 
 def pages() -> list[dict]:
     """Страницы для picker.read()."""
     out = [{"kind": "controls", "heading": heading, "rows": rows, "lit": {k for keys, _t in rows for k in keys}}
            for heading, rows in PAGES]
+    out.append({"kind": "controls", "heading": KEYS_TITLE, "rows": KEYS, "lit": set(), "mouse": True})
     out.append({"kind": "controls", "heading": HELP_TITLE, "help": HELP, "lit": set()})
     return out
 
@@ -259,11 +275,39 @@ def draw_page(g, width: int, height: int, s: float, page: dict, picture: PadPict
     if page.get("help"):
         _help(g, s, x, page["help"])
     else:
-        _rows(g, s, x, right, page["rows"])
+        _rows(g, s, x, right, page["rows"], caps=bool(page.get("mouse")))
     cx, cy, k = place(width, height, s)
+    if page.get("mouse"):
+        _mouse(g, s, cx, 330 * s)
+        return
     picture.base(g, cx, cy, k, page.get("lit") or set(), logo)
     g.text(CAPTION, g.font(LIGHT, 20 * s), HINT, cx - 300 * s, cy - PAD_BOTTOM * k + 16 * s, 600 * s, 32 * s,
            gdip.ALIGN_CENTER)
+
+
+def _mouse(g, s: float, cx: float, cy: float) -> None:
+    """Мышь и что делают её кнопки: слова — сбоку и сверху, от них к кнопкам идут тонкие линии."""
+    k, pen = 2.05 * s, max(1.2, 1.7 * s)
+    at = lambda x, y: (cx + x * k, cy - y * k)  # noqa: E731
+    g.shape([at(x, y) for x, y in MOUSE_HALF] + [at(-x, y) for x, y in reversed(MOUSE_HALF)][1:], fill=BODY,
+            outline=LINE, width=pen * 1.25)
+    for side in (-1, 1):
+        g.shape([at(side * x, y) for x, y in MOUSE_BUTTON], fill=LIT_FILL, outline=LIT_LINE, width=pen)
+    g.rounded(*at(-4.5, 39), 9 * k, 20 * k, 4.5 * k, fill=BODY, outline=LIT_LINE, width=pen)
+    big, small = g.font(SEMILIGHT, 25 * s), g.font(LIGHT, 19 * s)
+    for word, note, dot, end, x, y, align in (
+            ("Выбрать", "левая кнопка", (-17, 25), (-44, 25), -46, 25, gdip.ALIGN_FAR),
+            ("Назад", "правая кнопка", (17, 25), (44, 25), 46, 25, gdip.ALIGN_NEAR),
+            ("Листать", "колёсико", (0, 34), (0, 60), 0, 76, gdip.ALIGN_CENTER)):
+        g.line(LINE, *at(*dot), *at(*end), max(1.0, 1.3 * s))
+        g.ellipse(LIT_LINE, *at(*dot), 3.2 * s)
+        px, py = at(x, y)
+        left = px - {gdip.ALIGN_FAR: 200, gdip.ALIGN_NEAR: 0, gdip.ALIGN_CENTER: 100}[align] * s
+        g.text(word, big, TEXT, left, py - 25 * s, 200 * s, 30 * s, align)
+        g.text(note, small, HINT, left, py + 3 * s, 200 * s, 24 * s, align)
+    for i, line in enumerate(MOUSE_CAPTION):
+        g.text(line, g.font(LIGHT, 20 * s), HINT, cx - 300 * s, cy + 56 * k + i * 27 * s, 600 * s, 32 * s,
+               gdip.ALIGN_CENTER)
 
 
 def _help(g, s: float, x: float, items) -> None:
@@ -276,8 +320,8 @@ def _help(g, s: float, x: float, items) -> None:
         y += 31 * s + h + 13 * s
 
 
-def _rows(g, s: float, x: float, right: float, rows) -> None:
-    """Строки «кнопки — что делают»: у всех строк текст начинается с одного места."""
+def _rows(g, s: float, x: float, right: float, rows, caps: bool = False) -> None:
+    """Строки «кнопки — что делают»: у всех строк текст начинается с одного места. caps — это клавиши."""
     keys_w = max(_keys(g, s, x, 0, keys, draw=False) for keys, _text in rows) - x
     text_x = x + keys_w + 24 * s
     font = g.font(LIGHT, 22 * s)
@@ -286,13 +330,13 @@ def _rows(g, s: float, x: float, right: float, rows) -> None:
     gap = min(26 * s, max(8 * s, (room - sum(heights)) / max(1, len(rows) - 1)))
     y = (reader.TEXT_TOP + 14) * s
     for (keys, text), h in zip(rows, heights):
-        _keys(g, s, x, y + 17 * s, keys)
+        _keys(g, s, x, y + 17 * s, keys, caps=caps)
         one = g.paragraph_height("А", font, 500 * s)
         g.paragraph(text, font, TEXT_SOFT, text_x, y + 17 * s - one / 2, right - text_x, h + 4 * s)
         y += h + gap
 
 
-def _keys(g, s: float, x: float, cy: float, keys, draw: bool = True) -> float:
+def _keys(g, s: float, x: float, cy: float, keys, draw: bool = True, caps: bool = False) -> float:
     """Ряд кнопок-«таблеток», как в подсказках меню. Возвращает, где он кончается."""
     font, pen, h = g.font(SEMILIGHT, 19 * s), max(1.5, 1.8 * s), 32 * s
     for key in keys:
@@ -303,14 +347,17 @@ def _keys(g, s: float, x: float, cy: float, keys, draw: bool = True) -> float:
                        w, h, gdip.ALIGN_CENTER)
             x += w
             continue
-        word = key.upper() if key in SHOULDERS or key in SMALL else ""
+        word = "" if key in FACE or key in ARROWS else key.upper() if key in SHOULDERS or key in SMALL else key
         w = max(38 * s, g.measure(word, font) + 14 * s) if word else h
         if draw and word:
             g.rounded(x, cy - h / 2, w, h, 9 * s, fill=LIT_FILL, outline=LIT_LINE, width=pen)
             g.text(word, font, TEXT, x, cy - h / 2 + 1.5 * s, w, h, gdip.ALIGN_CENTER)
         elif draw:
-            g.ellipse(LIT_FILL, x + w / 2, cy, h / 2)
-            g.ellipse(LIT_LINE, x + w / 2, cy, h / 2, width=pen)
+            if caps:
+                g.rounded(x, cy - h / 2, w, h, 9 * s, fill=LIT_FILL, outline=LIT_LINE, width=pen)
+            else:
+                g.ellipse(LIT_FILL, x + w / 2, cy, h / 2)
+                g.ellipse(LIT_LINE, x + w / 2, cy, h / 2, width=pen)
             sign(g, key, x + w / 2, cy, 7.4 * s, SIGNS.get(key, TEXT), max(1.6, 2.2 * s))
         x += w
     return x

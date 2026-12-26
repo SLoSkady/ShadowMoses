@@ -382,7 +382,7 @@ class TriangleTests(unittest.TestCase):
             def hide(self):
                 pass
 
-        presses = iter([{picker.VK_DOWN}, set(), {picker.VK_RETURN}, set(), {picker.VK_BACK}])
+        presses = iter([{picker.VK_DOWN}, set(), {picker.VK_RETURN}, set(), {picker.VK_DELETE}])
         state = {"keys": set()}
 
         def sleep(_):
@@ -411,7 +411,7 @@ class TriangleTests(unittest.TestCase):
             def press(self, kind):
                 pressed.append(kind)
 
-        presses = iter([{picker.VK_DOWN}, set(), {picker.VK_RETURN}, set(), {picker.VK_BACK}, set(),
+        presses = iter([{picker.VK_DOWN}, set(), {picker.VK_RETURN}, set(), {picker.VK_DELETE}, set(),
                         {picker.VK_ESCAPE}])
         state = {"keys": set()}
 

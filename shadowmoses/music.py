@@ -317,6 +317,13 @@ class Music:
             self._seek_total = (self._seek_total if clock - self._seek_at < SEEK_SHOW else 0.0) + moved
             self._seek_at = clock
 
+    def seek_to(self, part: float) -> None:
+        """Щёлкнули мышью по бегунку: встать на эту часть трека (0 … 1)."""
+        with self._lock:
+            if self.current is not None and self._length:
+                now = self._paused_at if self.paused else self._clock()
+                self.seek(part * self._length - max(0.0, now - self._started))
+
     def previous(self) -> None:
         """Как на плеере: если трек играет дольше пары секунд — сначала; иначе — предыдущий."""
         with self._lock:

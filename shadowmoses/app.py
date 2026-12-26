@@ -448,21 +448,22 @@ def main(argv: list[str] | None = None) -> int:
             index = max(0, min(index, len(found) - 1))
             thumbs = [shots.thumb(s) for s in found]
 
-            def page(i: int) -> dict:
+            def page(i: int, still: bool) -> dict:
                 if not found:  # пусто: «Снимков пока нет» и как их сделать; из пустой сетки — только назад
                     return {"kind": "grid", "thumbs": [], "selected": 0, "hints": [("назад", "circle")]}
                 return {"kind": "grid", "thumbs": [str(t) if t else "" for t in thumbs], "selected": i,
-                        "cols": GRID_COLS, "rows": GRID_ROWS, "caption": shot_caption(found[i]), "hints": GRID_HINTS}
+                        "cols": GRID_COLS, "rows": GRID_ROWS, "caption": shot_caption(found[i]), "hints": GRID_HINTS,
+                        "still": still}
 
             shown = {"first": True}
 
-            def show(i: int) -> None:
+            def show(i: int, still: bool = False) -> None:
                 pos = f"{i + 1} / {len(found)}" if found else ""
                 if shown["first"]:
                     shown["first"] = False
-                    splash.show_page(page(i), pos)
+                    splash.show_page(page(i, still), pos)
                 else:
-                    splash.update_page(page(i), pos)
+                    splash.update_page(page(i, still), pos)
 
             result = picker.grid(splash, xinput, len(found), GRID_COLS, show, start=index)
             if result is None or result == picker.CANCELLED:

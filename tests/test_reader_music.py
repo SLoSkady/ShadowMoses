@@ -86,7 +86,7 @@ class ReadTests(unittest.TestCase):
         # просмотр снимка из сетки: открыт с нужного, помнит, где остановились; ○ и △ работают
         splash = FakeSplash()
         where, asked = [], []
-        keyboard, sleep = keys([{picker.VK_LEFT}, {picker.VK_BACK}, {picker.VK_ESCAPE}])
+        keyboard, sleep = keys([{picker.VK_LEFT}, {picker.VK_DELETE}, {picker.VK_ESCAPE}])
         result = picker.read(splash, None, [{"kind": "photo"}] * 3, keyboard=keyboard, sleep=sleep, start=2,
                              position=where, triangle=lambda i: asked.append(i))
         self.assertIsNone(result)
@@ -103,7 +103,7 @@ class ReadTests(unittest.TestCase):
             del pages[index]
             return list(pages)
 
-        keyboard, sleep = keys([{picker.VK_RIGHT}, {picker.VK_BACK}, {picker.VK_BACK}])
+        keyboard, sleep = keys([{picker.VK_RIGHT}, {picker.VK_DELETE}, {picker.VK_DELETE}])
         result = picker.read(splash, None, list(pages), keyboard=keyboard, sleep=sleep, triangle=delete)
         self.assertIsNone(result)                      # удалили последний снимок — галерея закрылась
         self.assertEqual(asked, [1, 0])                # второй снимок, потом оставшийся первый
@@ -319,9 +319,9 @@ class MusicTests(unittest.TestCase):
         splash = FakeSplash()
         V = picker
         keyboard, sleep = keys([{V.VK_DOWN}, {V.VK_RETURN},                  # альбом «Другое»
-                                {V.VK_DOWN}, {V.VK_RETURN}, {V.VK_BACK},      # играть Calling, в очередь
-                                {V.VK_DOWN}, {V.VK_BACK}, {V.VK_ESCAPE},      # Sneaking в очередь, назад
-                                {V.VK_UP}, {V.VK_RETURN}, {V.VK_BACK},        # «Моя очередь»: убрать первый
+                                {V.VK_DOWN}, {V.VK_RETURN}, {V.VK_DELETE},      # играть Calling, в очередь
+                                {V.VK_DOWN}, {V.VK_DELETE}, {V.VK_ESCAPE},      # Sneaking в очередь, назад
+                                {V.VK_UP}, {V.VK_RETURN}, {V.VK_DELETE},        # «Моя очередь»: убрать первый
                                 {V.VK_ESCAPE}, {V.VK_ESCAPE}])
         self.assertIsNone(picker.player(splash, None, m, keyboard=keyboard, sleep=sleep))
         titles = [t for t, *_ in splash.menus]

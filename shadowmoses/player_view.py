@@ -22,7 +22,7 @@ import math
 import re
 from pathlib import Path
 
-from . import gdip, wic
+from . import gdip, mouse, wic
 from .covers import DISC_OUT, ROLL, Covers, DiscDecoder
 from .gdip import argb
 from .splash import (AC_SRC_ALPHA, AC_SRC_OVER, BLENDFUNCTION, HINT_COLOR, LIGHT, REF_W, SEEK_FLASH, SEEK_LABEL,
@@ -43,7 +43,10 @@ CARD_W = 380                 # ширина колонки справа от с�
 SIDE_ZOOM, SIDE_Y = 0.64, 243   # коробка рядом со списком: размер (от полного) и середина по высоте
 WIDE_X, WIDE_Y = 372, 312       # она же на весь экран
 WIDE_TEXT, WIDE_W = 706, 494    # колонка текста на весь экран
-CHIPS = (("shuffle", "SELECT", 66, "вперемешку"), ("repeat_one", "L2", 34, "повтор трека"))
+WAVE_Y, WAVE_H, CHIPS_Y = 470, 44, 566  # в этой колонке: форма трека и режимы под ней
+# режимы: что включают, какой кнопкой (picker.read_controls), как она подписана на геймпаде и на клавиатуре
+CHIPS = (("shuffle", "select", ("SELECT", 66), ("S", 26), "вперемешку"),
+         ("repeat_one", "l2", ("L2", 34), ("R", 26), "повтор трека"))
 
 
 def album_key(album: str) -> str:
@@ -257,7 +260,7 @@ class PlayerView:
         self._equalizer(dc, width, height, s, levels, tops, color, shown)
         if side > 0.001:  # столбики за подсказками кнопок гаснут, чтобы надписи читались
             shade = self._shade_image(min(width, round(SHADE_W * s)), round(SHADE[1] * s), round(SHADE_FADE * s))
-            alpha_blend(dc, width - shade.width, round(SHADE[0] * s), shade, side)
+            alpha_blend(dc, width - shade.width, height - round((720 - SHADE[0]) * s), shade, side)  # подсказки — от низа
         x, spinning = self._card_x(width, s) + round(16 * s * (1 - ease(self.k))), not info.get("paused")
         # коробка следующего вида готовится, пока гаснет прежний: к своему появлению она уже распакована
         if side > 0.001 or not self.on:
@@ -389,10 +392,35 @@ class PlayerView:
             self._pause(g, s, x + 143 * s, SIDE_Y * s, alpha)
         self._line(g, info["title"], SEMILIGHT, 30 * s, a(TEXT), x, 388 * s, w, 40 * s)
         self._line(g, info.get("album", ""), LIGHT, 22 * s, a(HINT_COLOR), x, 427 * s, w, 30 * s)
-        self._timeline(g, s, x, 470 * s, w, 44 * s, info, alpha)
-        left = x
-        for key, button, bw, label in CHIPS:
-            left += self._chip(g, s, left, 566 * s, button, bw * s, label, bool(info.get(key)), info, alpha) + 24 * s
+        self._timeline(g, s, x, WAVE_Y * s, w, WAVE_H * s, info, alpha)
+        for key, _press, button, label, left, bw, _right in self._chips(g, s, x):
+            self._chip(g, s, left, CHIPS_Y * s, button, bw, label, bool(info.get(key)), info, alpha)
+
+    def _chips(self, g, s, x) -> list[tuple]:
+        """Режимы слева направо: (что включает, какой кнопкой, её подпись, слово, левый край, ширина кнопки, правый край)."""
+        out = []
+        for key, press, pad, keyboard, label in CHIPS:
+            button, bw = keyboard if self.painter.keys else pad
+            right = x + (bw + 8) * s + g.measure(label, g.font(LIGHT, 20 * s))
+            out.append((key, press, button, label, x, bw * s, right))
+            x = right + 24 * s
+        return out
+
+    # --- мышь -------------------------------------------------------------------
+
+    def buttons(self, g, width: int, s: float) -> list[tuple[float, float, float, float, str]]:
+        """Режимы, которые можно нажать мышью: (левый край, верх, правый край, низ, какую кнопку это нажмёт)."""
+        if self.k < 0.5 or self.on:
+            return []
+        return [(left - 10 * s, (CHIPS_Y - 20) * s, right + 10 * s, (CHIPS_Y + 20) * s, press)
+                for _key, press, _button, _label, left, _bw, right in self._chips(g, s, self._card_x(width, s))]
+
+    def spot(self, width: int, s: float, x: float, y: float) -> mouse.Spot | None:
+        """Щёлкнули по форме трека — на какое место в нём."""
+        part = (x - self._card_x(width, s)) / (CARD_W * s)
+        if self.k < 0.5 or self.on or not 0 <= part <= 1 or not (WAVE_Y - 8) * s <= y <= (WAVE_Y + WAVE_H + 8) * s:
+            return None
+        return mouse.Spot(mouse.SEEK, 0, None, part)
 
     def _wide_text(self, g, s, x, info, now, alpha) -> None:
         a = lambda color: _mul_alpha(color, alpha)  # noqa: E731
@@ -448,17 +476,15 @@ class PlayerView:
             g.text(f"{'+' if total >= 0 else '−'}{abs(total)} с", g.font(SEMILIGHT, 21 * s), a(_mul_alpha(TEXT, fade)),
                    x + w / 2 - 60 * s, under, 120 * s, 28 * s, gdip.ALIGN_CENTER)
 
-    def _chip(self, g, s, x, y, button, bw, label, on, info, alpha) -> float:
-        """Режим и кнопка, которой он переключается: включён — горит цветом альбома. Возвращает ширину."""
+    def _chip(self, g, s, x, y, button, bw, label, on, info, alpha) -> None:
+        """Режим и кнопка, которой он переключается: включён — горит цветом альбома."""
         a = lambda color: _mul_alpha(color, alpha)  # noqa: E731
         accent = lighter(self._accent(info), 0.30)
         g.rounded(x, y - 11 * s, bw, 22 * s, 6 * s, fill=a(accent) if on else None,
                   outline=a(accent if on else HINT_COLOR), width=max(1.5, 2 * s))
         g.text(button, g.font(SEMILIGHT, 16 * s), a(argb(255, 6, 14, 34) if on else HINT_COLOR), x, y - 11 * s + 1.6 * s,
                bw, 22 * s, gdip.ALIGN_CENTER)
-        font = g.font(LIGHT, 20 * s)
-        g.text(label, font, a(TEXT if on else HINT_COLOR), x + bw + 8 * s, y - 15 * s, 200 * s, 30 * s)
-        return bw + 8 * s + g.measure(label, font)
+        g.text(label, g.font(LIGHT, 20 * s), a(TEXT if on else HINT_COLOR), x + bw + 8 * s, y - 15 * s, 200 * s, 30 * s)
 
     def _pause(self, g, s, cx, cy, alpha) -> None:
         a = lambda color: _mul_alpha(color, alpha * (1 - ease(self.energy)))  # noqa: E731
