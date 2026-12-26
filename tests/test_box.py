@@ -66,6 +66,23 @@ class BoxTests(unittest.TestCase):
         self.go(AFTER + 1)
         self.assertEqual(self.box.state, AWAY)  # сразу ещё раз не выходит
 
+    def test_a_boot_on_the_floor_stays_where_it_is(self):
+        """И вправо, и влево: пока ступня на полу, коробка едет над ней, а не ступня по полу; в воздухе она уходит вперёд."""
+        for state, stride, speed in ((SNEAK, box.STRIDE, box.SPEED), (RUNNING, box.RUN_STRIDE, box.RUN)):
+            for way in (1, -1):
+                b = Box()
+                b.state, b.way, b.x, b.phase = state, way, 640.0, 0.02
+                places = []
+                while b.phase < 0.98:
+                    ahead, up, _tilt = box.foot(b.phase, stride, 7)
+                    places.append((b.x + way * ahead * box.SIZE, up))
+                    b._move(speed, 1 / 240)
+                standing = [x for x, up in places if up == 0]
+                flying = [x * way for x, up in places if up < 0]
+                self.assertLess(max(standing) - min(standing), 0.01, (state, way))
+                self.assertGreater(flying[-1] - flying[0], stride * 0.9 * box.SIZE)
+                self.assertEqual(flying, sorted(flying), (state, way))
+
     def test_draws_in_every_state(self):
         gdip.startup()
         image = splash.DibImage(320, 180)

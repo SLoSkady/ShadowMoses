@@ -3,8 +3,8 @@ import random
 import unittest
 
 from shadowmoses import discgame, gdip, picker, splash
-from shadowmoses.discgame import (AHEAD, DATA, FULL, GOLD, LIVES, OVER, PLAY, POLISH, READY, SCRATCH, TRACKS, TURN, WIN,
-                                  DiscScene, Game, Item)
+from shadowmoses.discgame import (AHEAD, CRACK, DATA, FULL, GAP, GOLD, HALF, LIVES, OVER, PLAY, POLISH, RADII, READY, RING,
+                                  SCRATCH, SPOT, TRACKS, TURN, WIN, DiscScene, Game, Item)
 
 
 def game(seed=1, best=0.0):
@@ -23,10 +23,10 @@ class RulesTests(unittest.TestCase):
 
     def test_scratch_takes_a_life_once(self):
         g = game()
-        g.items = [Item(SCRATCH, 1.0, 1, 3), Item(SCRATCH, 3.0, 0, 2)]
-        g.step(0.2)
+        g.items = [Item(SCRATCH, 1.0, 1, 3), Item(SCRATCH, 5.0, 0, 2)]
+        g.step(0.3)
         self.assertEqual((g.lives, list(g.events)), (LIVES - 1, ["hit"]))  # вторая подряд — пока лазер мигает, не в счёт
-        g.items = [Item(SCRATCH, 1.0, 3, 4)]
+        g.safe, g.items = 0.0, [Item(SCRATCH, 1.0, 3, 4)]
         g.step(0.2)
         self.assertEqual(g.lives, LIVES - 1)
 
@@ -35,12 +35,62 @@ class RulesTests(unittest.TestCase):
         g.score = 55.0
         for _ in range(LIVES):
             g.safe = 0.0
-            g.items = [Item(SCRATCH, 0.5, 0, 4)]
-            g.step(0.05)
+            g.items = [Item(SCRATCH, 3.5, 0, 4)]
+            g.step(0.2)
         self.assertEqual((g.state, g.record, g.best, g.events[-1]), (OVER, True, 55.0, "over"))
         self.assertFalse(g.move(1))
         g.start()
         self.assertEqual((g.state, g.score, g.lives, g.best), (PLAY, 0.0, LIVES, 55.0))
+
+    def test_only_what_is_seen_counts(self):
+        """Игрок дёргает лазер как попало, кадры разной длины. Засчитано ровно то, чего лазер коснулся на картинке."""
+        test, rng, count = self, random.Random(4), {DATA: 0, SCRATCH: 0, GOLD: 0, POLISH: 0}
+
+        class Watched(Game):
+            def _read(self, item):
+                super()._read(item)
+                r = self.radius
+                along, across = item.ahead(r), max(RADII[item.lo] - r, r - RADII[item.hi], 0.0)
+                if item.taken:                       # на картинке кольцо лазера в этот миг касается метки
+                    count[item.kind] += 1
+                    test.assertLessEqual(abs(along), SPOT if item.kind == SCRATCH else HALF[item.kind] + RING)
+                    test.assertLessEqual(across, CRACK + 2 if item.kind == SCRATCH else GAP / 2)
+                elif across < 9:                     # а если прошла под самой серединой, то засчитана обязательно
+                    test.assertGreater(abs(along), SPOT if item.kind == SCRATCH else 4.0 - 1e-6)
+
+        for seed in range(6):
+            g = Watched(0, random.Random(seed))
+            g.start()
+            for _ in range(60 * 30):
+                if rng.random() < 0.05:
+                    g.move(rng.choice((1, -1)))
+                g.lives, g.safe = LIVES, 0.0
+                g.step(rng.choice((1 / 60, 1 / 60, 1 / 30, 0.05)))
+        self.assertGreater(min(count[DATA], count[SCRATCH]), 60, count)
+
+    def test_late_but_still_touching_is_read(self):
+        """Метка уже под кольцом, а лазер только подъезжает к её дорожке: успел коснуться — прочитал."""
+        for late, taken in ((HALF[DATA] + RING - 4, True), (HALF[DATA] + RING + 3, False)):
+            g = game()
+            g.since = 9.0
+            angle = -late / RADII[3] * 57.3
+            g.items = [Item(DATA, angle, 3, 3)]
+            g.track = 3
+            g.head = 2.45
+            g.step(1 / 240)
+            g.step(1 / 240)
+            self.assertEqual(g.items[0].taken, taken, late)
+
+    def test_the_laser_glides_and_reads_only_where_it_is(self):
+        g = game()
+        g.items = [Item(DATA, 0.5, 4, 4)]
+        g.track = 4                                  # нажали два раза подряд: лазер ещё едет
+        g.step(1 / 60)
+        self.assertLess(g.head, 3.4)
+        self.assertEqual(g.score, 0)
+        for _ in range(8):
+            g.step(1 / 60)
+        self.assertAlmostEqual(g.head, 4, delta=0.1)
 
     def test_whole_disc_is_a_win(self):
         g = game()
@@ -171,6 +221,16 @@ class PlayTests(unittest.TestCase):
         self.assertEqual(scores, [12.0])
         self.assertEqual(window.pages, [discgame.HINTS_PLAY, discgame.HINTS_AGAIN, discgame.HINTS_PLAY])
         self.assertIn("stop", window.played)
+
+    def test_closing_at_the_very_moment_keeps_the_score(self):
+        def script(scene, tick, _now):
+            tick("ok", set())
+            scene.game.score = 21.0
+            scene.game._finish(OVER)                 # меню закрыли раньше, чем разобрали это событие
+            return picker.CANCELLED
+
+        self.assertEqual(self.play(script)[1], [21.0])
+        self.assertEqual(self.play(lambda *_: picker.CANCELLED)[1], [])
 
     def test_leaving_in_the_middle_keeps_the_score(self):
         def script(scene, tick, _now):

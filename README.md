@@ -70,10 +70,10 @@ put a disc in the tray, and the matching game starts from an SSD in an emulator,
 - **Awards** ("Statistics" → "Awards"): twenty medals for playing and for finding things. A new one slides in over
   the menu; they are kept in `System/awards.json`, and △ there starts them over. The secret ones show
   only a hint.
-- **Small surprises:** the same gamepad code opens something else on two other screens, and a home menu that nobody
-  touches for half a minute gets visitors. What exactly is written at the top of `spirit.py`, `discgame.py`, `snake.py`,
-  `box.py` and `cat.py`. `"owner"` in `System/about.json` is the name the console calls its owner by. Their sounds are
-  optional too: without them the ordinary menu sounds play.
+- **Small surprises:** the same gamepad code opens something else on two other screens (one of the finds is for two
+  players), and a home menu that nobody touches for half a minute gets visitors. What exactly is written at the top of
+  `spirit.py`, `discgame.py`, `snake.py`, `tanks.py`, `box.py` and `cat.py`. `"owner"` in `System/about.json` is the name
+  the console calls its owner by. Their sounds are optional too: without them the ordinary menu sounds play.
 - **"Controls" page** in the home menu and in the menu over a game: what every button does, next to a
   drawing of a gamepad where the buttons you press light up — so it is also a quick gamepad check.
 - A disc that is already in the drive when the program starts does not launch anything (otherwise the
@@ -250,10 +250,12 @@ XInput gamepad.
 | `shadowmoses/controls.py` | the "Controls" page: what the buttons do and the live drawing of a gamepad |
 | `shadowmoses/player_view.py`, `spectrum.py` | how the music player looks: the CD case, the equalizer, "Now playing" |
 | `shadowmoses/awards.py` | the awards: what they are for, the file with the earned ones, the medals |
-| `shadowmoses/spirit.py`, `discgame.py`, `snake.py`, `box.py`, `cat.py` | the surprises: who lives in the console, two small games, two visitors |
+| `shadowmoses/spirit.py`, `discgame.py`, `snake.py`, `snakelevels.py`, `tanks.py`, `box.py`, `cat.py` | the surprises: who lives in the console, three small games, two visitors |
+| `shadowmoses/talk.py` | conversations: words that pop up one by one, with a punch where it matters |
+| `shadowmoses/mixer.py` | the sounds of the small games: they add up instead of cutting each other off |
 | `shadowmoses/trouble.py` | the "Game did not start" page: what is wrong and what to do |
 | `shadowmoses/wic.py` | JPEG and PNG decoding and scaling through WIC: unlike GDI+, several threads really work in parallel |
-| `shadowmoses/waveout.py` | the intro sound with a clock, so the picture stays in step with what is heard |
+| `shadowmoses/waveout.py` | the intro sound with a clock, so the picture stays in step with what is heard, and the looped background of live pages |
 | `shadowmoses/library.py` | reads and validates `library.json` |
 | `shadowmoses/inifile.py` | careful edits of the emulators' ini files |
 | `shadowmoses/discimage.py` | builds the ISO images of the key discs |

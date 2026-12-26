@@ -12,7 +12,6 @@ import math
 import random
 from typing import Callable
 
-from . import gdip
 from .gdip import argb
 
 log = logging.getLogger(__name__)
@@ -30,7 +29,7 @@ SIGN = 1.25             # столько виден «!»
 SIZE = 0.98             # единиц экрана в единице коробки
 FLOOR = 7.0             # пол — на столько выше нижнего края экрана
 LIFT = 21.0             # на ходу приподнята на столько
-STRIDE = 46.0           # путь за два шага
+STRIDE, RUN_STRIDE = 60.0, 100.0  # путь за два шага: крадётся, бежит (в единицах коробки)
 WIDTH = 78.0            # столько места занимает от середины в каждую сторону
 DUST_LIFE = 0.7
 
@@ -158,7 +157,7 @@ class Box:
     def _move(self, speed: float, dt: float) -> None:
         self.x += self.way * speed * dt
         before = self.phase
-        self.phase += speed * dt / (STRIDE * (1.0 if self.state == SNEAK else 2.3) * SIZE)
+        self.phase += speed * dt / ((STRIDE if self.state == SNEAK else RUN_STRIDE) * SIZE)
         if self.state == RUNNING and int(before * 2) != int(self.phase * 2):
             self._puff(self.x - self.way * 44, -self.way * self._rng.uniform(20, 60), 8.0)
 
@@ -187,8 +186,8 @@ class Box:
             if up > 1:
                 with g.at(0, 0, 1.0, 0.09):
                     g.ellipse(argb(round(110 * alpha), 0, 2, 12), 0, 0, 58)
-                for shift in (math.pi, 0.0):  # дальний ботинок, потом ближний
-                    self._boot(g, step + shift, up, alpha, far=shift > 0, moving=moving)
+                for shift in (0.5, 0.0):  # дальний ботинок, потом ближний
+                    self._boot(g, self.phase + shift, up, alpha, far=shift > 0, moving=moving)
             with g.at(0, -up - sway, 2 - flat, flat, turn=lean):
                 self._card(g, alpha)
             if self.sign is not None:
@@ -196,19 +195,20 @@ class Box:
                 fade = min(1.0, self.sign / 0.05, (SIGN - self.sign) / 0.25)
                 exclaim(g, 0, -up - 104, 1.12 * grow, argb(round(255 * alpha * fade), *ALARM))
 
-    def _boot(self, g, step: float, up: float, alpha: float, far: bool, moving: bool) -> None:
+    def _boot(self, g, phase: float, up: float, alpha: float, far: bool, moving: bool) -> None:
         """Нога из-под коробки: штанина и ботинок носком туда, куда идёт."""
-        run = self.state == RUNNING
-        reach, high = (25, 10) if run else (15, 7)
-        x = (reach * math.cos(step) if moving else (11 if far else -11)) + self.way * 2
-        y = -max(0.0, -math.sin(step)) * high if moving else 0.0
+        run, w = self.state == RUNNING, self.way
+        ahead, y, tilt = 11 if far else -11, 0.0, 0.0
+        if moving:
+            ahead, y, tilt = foot(phase, RUN_STRIDE if run else STRIDE, 10 if run else 7)
+        x = w * (ahead + 2)
         ink = lambda rgb, k=1.0: argb(round(255 * alpha), *(round(c * k * (0.7 if far else 1.0)) for c in rgb))  # noqa: E731
-        w = self.way
         g.line(ink(TROUSERS), x * 0.6, -up - 8, x - w * 3, y - 11, 15)
-        g.shape([(x - w * 12, y - 14), (x - w * 12, y - 17), (x + w * 3, y - 18), (x + w * 4, y - 14),
-                 (x + w * 8, y - 11), (x + w * 19, y - 12), (x + w * 19, y - 3),
-                 (x + w * 14, y - 2), (x - w * 8, y - 2), (x - w * 12, y - 3)], fill=ink(BOOT), outline=ink(RIM, 0.62), width=1.2)
-        g.line(ink(SOLE), x - w * 12, y - 1.8, x + w * 18, y - 1.8, 3.6)
+        with g.at(x, y - 2, w, 1.0, turn=0):
+            with g.at(0, 0, turn=tilt * (22 if run else 14)):
+                g.shape([(-12, -12), (-12, -15), (3, -16), (4, -12), (8, -9), (19, -10), (19, -1), (14, 0), (-8, 0), (-12, -1)],
+                        fill=ink(BOOT), outline=ink(RIM, 0.62), width=1.2)
+                g.line(ink(SOLE), -12, 0.2, 18, 0.2, 3.6)
 
     def _card(self, g, alpha: float) -> None:
         """Сама коробка; низ — на высоте 0."""
@@ -252,6 +252,19 @@ class Box:
                     g.ellipse(a((10, 12, 18)), look * 2.1, 0, 1.3)
                 if not wide:  # хмурые брови прямо под повязкой
                     g.line(a((70, 46, 34)), x - side * 5, -0.4, x + side * 5.5, -2.0, 1.9)
+
+
+def foot(phase: float, stride: float, high: float) -> tuple[float, float, float]:
+    """Где ступня: насколько впереди, высота (вверх — минус), наклон носка (плюс — вниз). phase: 1.0 — полный шаг.
+
+    Первую половину ступня стоит на полу и отъезжает назад ровно с той скоростью, с какой тело едет вперёд, — для
+    пола она неподвижна. Вторую половину она в воздухе и переносится вперёд."""
+    phase %= 1.0
+    reach = stride / 4
+    if phase < 0.5:
+        return reach * (1 - 4 * phase), 0.0, 0.0
+    k = 2 * phase - 1
+    return -reach * math.cos(math.pi * k), -math.sin(math.pi * k) * high, math.sin(math.tau * k)
 
 
 def exclaim(g, x: float, y: float, k: float, colour: int) -> None:

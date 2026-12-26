@@ -10,7 +10,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
-from shadowmoses import discgame, gamepad, gdip, picker, spirit, splash, waveout
+from shadowmoses import discgame, gamepad, gdip, picker, spirit, splash, tanks, waveout
 from shadowmoses.splash import Painter, Screen, Splash, Theme
 
 
@@ -161,6 +161,23 @@ class SceneInMenuTests(unittest.TestCase):
             self.draw([Screen({**state, "selected": 1}, 0.0)])
             medal.assert_not_called()
 
+    def test_a_game_without_a_medal_shows_its_own_picture(self):
+        calls = []
+        state = {"items": ["а", "б"], "selected": 0, "title": "Тайные игры", "covers": [(), ()],
+                 "medals": [lambda *a: calls.append(a[1:]), tanks.emblem]}
+        self.draw([Screen(state, 0.0)])
+        self.assertEqual([len(a) for a in calls], [5] * 3)          # x, y, масштаб, время, проявленность
+        self.draw([Screen({**state, "selected": 1}, 0.0)], frames=60)
+        self.assertEqual(len(calls), 3)
+
+    def test_a_broken_picture_does_not_stop_the_list(self):
+        broken = mock.Mock(side_effect=ValueError("ой"))
+        screen = Screen({"items": ["а", "б"], "selected": 0, "title": "Тайные игры", "covers": [(), ()],
+                         "medals": [broken, None]}, 0.0)
+        with self.assertLogs("shadowmoses.splash", "ERROR") as logs:
+            self.draw([screen], frames=5)
+        self.assertEqual((broken.call_count, len(logs.output)), (1, 1))
+
 
 class PictureTests(unittest.TestCase):
     def test_opening_again_draws_nothing_new(self):
@@ -176,6 +193,26 @@ class PictureTests(unittest.TestCase):
                     for i in range(100):
                         scene.live(g, 320, 180, 0.25, i / 30, 1 / 30, 1.0)
         self.assertLessEqual(len(made), 2)
+
+
+class VibrationTests(unittest.TestCase):
+    def test_a_shorter_one_does_not_cut_a_longer_one(self):
+        """Удар о стену (коротко) и конец игры (долго) начинаются вместе: мотор работает, пока не кончится долгая."""
+        sent, started = [], time.monotonic()
+        dll = SimpleNamespace(
+            XInputGetState=mock.Mock(), XInputGetBatteryInformation=None,
+            XInputSetState=mock.Mock(side_effect=lambda i, ref: sent.append((time.monotonic() - started, i, ref._obj.wLeftMotorSpeed))))
+        pad = gamepad.XInput(dll)
+        pad.vibrate(0.05, 0.5, [0, 1])
+        pad.vibrate(0.25, 1.0, [0])
+        for thread in threading.enumerate():
+            if thread.name == "vibrate":
+                thread.join(5)
+        first = [(at, speed) for at, i, speed in sent if i == 0]
+        self.assertEqual([speed for _at, speed in first][-2:], [65535, 0])
+        self.assertGreater(first[-1][0], 0.24)
+        self.assertEqual([speed for _at, i, speed in sent if i == 1], [32767, 0])
+        self.assertEqual(sum(speed == 0 for _at, speed in first), 1)
 
 
 class RumbleTests(unittest.TestCase):

@@ -85,6 +85,8 @@ class XInput:
             self._set_state.restype = wt.DWORD
         self._rumble_pads: list[int] = []
         self._rumble_at = float("-inf")
+        self._shaking: dict[int, list[int]] = {}      # геймпад → силы коротких вибраций, которые сейчас идут
+        self._shake_lock = threading.Lock()
         self._battery = getattr(dll, "XInputGetBatteryInformation", None)  # есть только в xinput1_4
         if self._battery is not None:
             self._battery.argtypes = [wt.DWORD, ctypes.c_ubyte, ctypes.POINTER(XINPUT_BATTERY_INFORMATION)]
@@ -136,20 +138,27 @@ class XInput:
         return state.Gamepad.wButtons
 
     def vibrate(self, seconds: float = 0.15, strength: float = 0.6, pads: list[int] | None = None) -> None:
-        """Короткая вибрация (отклик «снимок сделан»): моторы включаются и через seconds выключаются."""
+        """Короткая вибрация (отклик «снимок сделан»): моторы включаются и через seconds выключаются.
+        Идут сразу несколько — чувствуется самая сильная, а та, что кончилась раньше, остальных не обрывает."""
         if self._set_state is None:
             return
-        pads = self.connected() if pads is None else pads
+        pads = tuple(self.connected() if pads is None else pads)
         speed = int(max(0.0, min(1.0, strength)) * 65535)
 
         def run() -> None:
-            for i in pads:
-                self._set_state(i, ctypes.byref(XINPUT_VIBRATION(speed, speed)))
+            self._shake(pads, speed, True)
             time.sleep(seconds)
-            for i in pads:
-                self._set_state(i, ctypes.byref(XINPUT_VIBRATION(0, 0)))
+            self._shake(pads, speed, False)
 
         threading.Thread(target=run, name="vibrate", daemon=True).start()
+
+    def _shake(self, pads: tuple[int, ...], speed: int, on: bool) -> None:
+        with self._shake_lock:
+            for i in pads:
+                active = self._shaking.setdefault(i, [])
+                active.append(speed) if on else active.remove(speed)
+                top = max(active, default=0)
+                self._set_state(i, ctypes.byref(XINPUT_VIBRATION(top, top)))
 
     def rumble(self, level: float) -> None:
         """Сила вибрации прямо сейчас, 0…1 (0 — выключить), у всех подключённых геймпадов. Какие подключены,

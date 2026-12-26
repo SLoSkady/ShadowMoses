@@ -9,9 +9,11 @@ from __future__ import annotations
 import ctypes
 import io
 import logging
+import queue
 import threading
 import wave
 from ctypes import wintypes as wt
+from typing import Callable
 
 log = logging.getLogger(__name__)
 winmm = ctypes.WinDLL("winmm")
@@ -101,3 +103,49 @@ class WaveOut:
             winmm.waveOutReset(handle)
             winmm.waveOutUnprepareHeader(handle, ctypes.byref(self._header), ctypes.sizeof(WAVEHDR))
             winmm.waveOutClose(handle)
+
+
+class Background:
+    """Музыка живой страницы: фон играет по кругу, а когда надо — вместо него другой звук, один раз. Всё делает отдельный
+    поток: страница не ждёт ни накопитель, ни звуковую карту. load(имя) → WAV нужной громкости или None (тишина)."""
+
+    def __init__(self, load: Callable[[str], bytes | None], name: str, others: tuple[str, ...] = (), out=WaveOut):
+        self._load, self._name, self._others, self._out = load, name, others, out
+        self._ready: dict[str, bytes | None] = {}
+        self._queue: queue.SimpleQueue[str | None] = queue.SimpleQueue()
+        self._closed = False
+        self._thread = threading.Thread(target=self._run, name="ambience", daemon=True)
+        self._thread.start()
+
+    def play(self, name: str | None = None) -> None:
+        """Сыграть вместо фона вот это, один раз; None — снова фон, с начала."""
+        self._queue.put(name or self._name)
+
+    def close(self) -> None:
+        self._closed = True
+        self._queue.put(None)
+
+    def _data(self, name: str) -> bytes | None:
+        if name not in self._ready:
+            self._ready[name] = self._load(name)
+        return self._ready[name]
+
+    def _run(self) -> None:
+        sound, name = None, self._name
+        try:
+            while name is not None and not self._closed:
+                data = self._data(name)
+                if data is not None and not self._closed:
+                    sound = self._out(data, loop=name == self._name)
+                    sound = sound if sound.start() else None
+                for other in self._others:   # прочитать заранее, чтобы потом не опоздать
+                    self._data(other)
+                name = self._queue.get()
+                if sound is not None:
+                    sound.stop()
+                    sound = None
+        except Exception:
+            log.exception("Фон %s", self._name)
+        finally:
+            if sound is not None:
+                sound.stop()

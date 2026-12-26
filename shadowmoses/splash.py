@@ -11,9 +11,9 @@
   (имя — id игры, метка диска или сборника, как у коробок),
   covers/ — коробки игр, которые стоят справа от списка (covers.py),
   player/ — плеер: коробки альбомов, диски и разобранный звук для эквалайзера (player_view.py),
-  open.wav / move.wav / ok.wav / back.wav — звуки меню, award.wav — новая награда, spirit*.wav, bit, gold, crack,
-  level, stop, discgame, alert, codec, eat, cardboard, static и snake.wav — голоса пасхалок (чего нет, вместо того —
-  похожий звук меню, см. SOUND_FALLBACK), hall/*.wav — звуки меню с эхом («Настройки» → «Звуки меню»),
+  open.wav / move.wav / ok.wav / back.wav — звуки меню, award.wav — новая награда, spirit, discgame, snake и tanks.wav —
+  фон пасхалок, остальные *.wav — их голоса (имена — в SOUND_FALLBACK; чего нет, вместо того — похожий звук меню),
+  hall/*.wav — звуки меню с эхом («Настройки» → «Звуки меню»),
   intro.beat рядом с intro.wav — вибрация геймпада в такт заставке (BEAT_RATE байт в секунду). Ничего из этого
   не обязательно: без кадров фон — просто синий градиент, без звуков — тишина.
 
@@ -129,7 +129,12 @@ SEMILIGHT = ("Bahnschrift SemiLight SemiCondensed", "Bahnschrift", "Segoe UI Sem
 INSERT_DISC = "Вставьте диск, чтобы начать игру"
 SOUND_FALLBACK = {"shot": "ok", "secret": "ok", "award": "ok", "gold": "ok", "level": "open", "crack": "back",
                   "stop": "back", "bit": "move", "alert": "ok", "codec": "open", "eat": "move", "cardboard": "move",
-                  "static": "back", **{f"spirit{i}": "move" for i in range(1, 6)}}
+                  "static": "back", "hit": "ok", "hatch": "open", "clear": "open", "zap": "back",
+                  **{f"spirit{i}": "move" for i in range(1, 6)}, **{f"hiss{i}": "move" for i in range(1, 4)},
+                  **{f"tank_{name}": like for like, names in (
+                      ("ok", ("boom", "lost", "fall", "gift", "take", "point", "win")),
+                      ("open", ("go", "clear", "enter")), ("back", ("over", "stun", "base")),
+                      ("move", ("shot", "shot2", "brick", "steel", "armour", "pause"))) for name in names}}
 UI_SOUND_GAIN = 0.5  # звуки меню и снимка — вдвое тише громкости игр (на полной они резали слух)
 SOUND_GAIN = {"back": 0.55}  # «назад» — низкий долгий звон, на одной громкости с остальными он громче  # нет своего звука в теме (shot.wav) — играет этот"
 PLAY_PREFIX = "Играть: "  # пункт главного меню, когда диск уже в приводе — тогда «Вставьте диск» не пишем
@@ -1727,14 +1732,22 @@ class Painter:
             scene.failed = True
 
     def _medal(self, g, width, s, screen: Screen, now, alpha) -> None:
-        """Список наград: справа, на месте коробки, — медаль выбранной. Сменилась — разворачивается лицом."""
+        """Список наград: справа, на месте коробки, — медаль выбранной. Сменилась — разворачивается лицом.
+        Вместо медали бывает своя картинка: функция (g, x, y, s, now, alpha)."""
         rows, selected = screen.state.get("medals") or [], screen.state.get("selected", 0)
         if selected >= len(rows) or rows[selected] is None:
             return
-        award, earned = rows[selected]
         t = now - screen.desc_since if screen.desc_sel == selected else 10.0
         k = ease(t / 0.25) * alpha
         x, y = (760 * s + width - 80 * s) / 2, 330 * s
+        if callable(rows[selected]):
+            try:
+                rows[selected](g, x, y, s, now, k)
+            except Exception:
+                log.exception("Картинка пункта: дальше список без неё")
+                screen.state["medals"] = [None if i == selected else row for i, row in enumerate(rows)]
+            return
+        award, earned = rows[selected]
         turn = -80 * (1 - ease_out(t / 0.7)) + 24 * math.sin(now * 0.9)
         awards.medal(g, x, y, 150 * s, award, k, earned, turn)
         g.text(awards.GRADES[award.grade] if earned else "Ещё не получена", g.font(LIGHT, 24 * s),
@@ -2020,7 +2033,7 @@ class Splash:
         """Меню (главное по RESET или выбор игры сборника). Пока оно открыто, окно само не прячется.
         hints — подсказки кнопок внизу справа [(слово, значок)], note — строка внизу слева,
         covers — чья коробка справа у каждого пункта: имена картинок; None у пункта — как в set_covers().
-        medals — вместо коробки награда: у каждого пункта (awards.Award, получена ли) или None."""
+        medals — вместо коробки награда: у каждого пункта (awards.Award, получена ли), своя картинка или None."""
         if self.hwnd:
             self._set_state({"title": title, "subtitle": hint, "items": list(items), "selected": selected,
                              "hints": hints, "note": note, "player": player, "descriptions": descriptions,
@@ -2179,12 +2192,17 @@ class Splash:
         из этой памяти, а вариантов всего несколько (4 звука × 5 громкостей)."""
         key = (name, self.theme.hall, round(volume * 100))
         if key not in self._sounds:
-            path = self.theme.sound(name) or self.theme.sound(SOUND_FALLBACK.get(name, name))
-            if path is None:
+            data = self.sound_data(name)
+            if data is None:
                 return None
-            data = scaled_wav(path.read_bytes(), volume)
+            data = scaled_wav(data, volume)
             self._sounds[key] = ctypes.create_string_buffer(data, len(data))
         return self._sounds[key]
+
+    def sound_data(self, name: str) -> bytes | None:
+        """Звук из оформления как есть; своего нет — похожий."""
+        path = self.theme.sound(name) or self.theme.sound(SOUND_FALLBACK.get(name, name))
+        return path.read_bytes() if path is not None else None
 
     def destroy(self) -> None:
         self._stop = True

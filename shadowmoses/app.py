@@ -14,17 +14,18 @@ from contextlib import contextmanager
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
 
-from . import APP_NAME, __version__, controls, discgame, picker, reader, snake, spirit, waveout, winapi
+from . import APP_NAME, __version__, controls, discgame, picker, reader, snake, spirit, tanks, waveout, winapi
 from .autoplay import AutoPlayBlocker
 from .awards import BY_ID, AwardStore
 from .box import Box, Guests
 from .cat import Cat
-from .console import (PS2_SYSTEM, Console, SnapshotStore, DiscInserted, DiscRemoved, ExitRequested, LaunchFromDrive, OpenHome, SessionStore,
+from .console import (Console, SnapshotStore, DiscInserted, DiscRemoved, ExitRequested, LaunchFromDrive, OpenHome, SessionStore,
                       SwapPorts, CONFIRM_NO)
 from .drives import DriveWatcher, LastDisc
 from .emulators import Emulators
 from .gamepad import SHOT_COMBO, SHOT_EXCLUDE, SWAP_COMBO, ComboWatcher, XInput
 from .library import Library, LibraryError
+from .mixer import Mixer
 from .padports import PadPorts
 from .paths import Layout, RootMonitor, RootNotFound, find_root
 from .music import Music
@@ -32,7 +33,7 @@ from .reader import ReaderError
 from .screenshot import GALLERY_HINTS, GRID_COLS, GRID_HINTS, GRID_ROWS, SHOTS_FOLDER, Shots
 from .settings import SettingsStore
 from .stats import StatsStore
-from .splash import Splash, scaled_wav
+from .splash import SOUND_GAIN, UI_SOUND_GAIN, Splash, scaled_wav
 from .tray import TrayWindow
 
 log = logging.getLogger("shadowmoses")
@@ -187,26 +188,30 @@ def main(argv: list[str] | None = None) -> int:
             return picker.watch(splash, xinput, lambda then: splash.play_intro(then=then, names=(name,)))
 
     @contextmanager
-    def ambience(name: str):
-        """Тихий фон живой страницы: theme/<name>.wav по кругу, если он есть и звуки меню включены.
-        Читает и включает его отдельный поток: страница не ждёт накопитель."""
-        path, left = splash.theme.sound(name), threading.Event()
+    def ambience(name: str, *others: str):
+        """Тихий фон живой страницы: theme/<name>.wav по кругу, если он есть и звуки меню включены. Отдаёт tune(имя):
+        сыграть вместо него что-то из others, один раз; tune() — снова фон."""
+        def load(one: str) -> bytes | None:
+            path = splash.theme.sound(one)
+            return scaled_wav(path.read_bytes(), splash.volume) if path is not None else None
 
-        def hum() -> None:
-            try:
-                sound = waveout.WaveOut(scaled_wav(path.read_bytes(), splash.volume), loop=True)
-                if not left.is_set() and sound.start():
-                    left.wait()
-                    sound.stop()
-            except Exception:
-                log.exception("Фон %s", name)
-
-        if path is not None and not splash.muted:
-            threading.Thread(target=hum, name="ambience", daemon=True).start()
+        if splash.muted:
+            yield lambda name=None: None
+            return
+        background = waveout.Background(load, name, others)
         try:
-            yield
+            yield background.play
         finally:
-            left.set()
+            background.close()
+
+    @contextmanager
+    def game_sounds(names: tuple[str, ...]):
+        """Звуки мини-игры: складываются, а не обрывают друг друга. Отдаёт play(имя, громкость)."""
+        if splash.muted:
+            yield lambda name, gain=1.0: None
+            return
+        with Mixer(splash.sound_data, splash.volume * UI_SOUND_GAIN, splash.play, names) as mixer:
+            yield lambda name, gain=1.0: mixer.play(name, SOUND_GAIN.get(name, 1.0) * gain)
 
     def about_file() -> dict:
         """System/about.json — что написать в «Об этой консоли» и как зовут хозяина. Нет или испорчен — пусто."""
@@ -263,11 +268,25 @@ def main(argv: list[str] | None = None) -> int:
                 if rations >= enough:
                     earn(name)
 
-        with quiet_player(), ambience("snake"):
-            return snake.play(splash, xinput, picker.live, int(awards.number("snake")), on_score=scored)
+        with quiet_player(), ambience("snake", "death") as tune, game_sounds(snake.NAMES) as sound:
+            return snake.play(splash, xinput, picker.live, int(awards.number("snake")), on_score=scored,
+                              level=int(awards.number("snake_level")),
+                              on_level=lambda level: awards.set_number("snake_level", level), sound=sound, tune=tune)
+
+    def play_tanks() -> int | None:
+        """Тайная игра «Танчики», одному или вдвоём: игроки — по гнёздам геймпадов на корпусе."""
+        def scored(count: int) -> None:
+            if count > awards.number("tanks"):
+                awards.set_number("tanks", count)
+
+        with quiet_player(), ambience("tanks"), game_sounds(tanks.NAMES) as sound:
+            return tanks.play(splash, xinput, picker.live, int(awards.number("tanks")), on_score=scored,
+                              level=int(awards.number("tanks_level")),
+                              on_level=lambda level: awards.set_number("tanks_level", level),
+                              order=pad_ports.home, sound=sound)
 
     def mini_games() -> list[tuple]:
-        """Тайный код в «Бонусе» — список мини-игр: (название, подсказка, (медаль, получена ли), как запустить)."""
+        """Тайный код в «Бонусе» — список мини-игр: (название, подсказка, медаль или картинка, как запустить)."""
         def prize(*names: str) -> tuple:  # медаль, до которой ещё расти; всё собрано — последняя
             name = next((n for n in names if n not in awards.earned), names[-1])
             return BY_ID[name], name in awards.earned
@@ -279,6 +298,7 @@ def main(argv: list[str] | None = None) -> int:
             awards.set_number("games_seen", 1)
         return [(snake.TITLE, "Соберите пайки и не попадитесь часовым" + record("snake"),
                  prize("snake", "bigsnake"), play_snake),
+                (tanks.TITLE, "Защитите базу или сразитесь друг с другом" + record("tanks"), tanks.emblem, play_tanks),
                 (discgame.TITLE, "Лазер читает диск, а на диске царапины" + record("disc", " МБ"),
                  prize("reader", "whole"), play_disc_game)]
 

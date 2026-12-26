@@ -4,6 +4,7 @@
 Привод разгоняется, как настоящий: ×1, ×2, ×4… до ×52. Весь диск — 700 МБ. Три ошибки чтения — и всё.
 
 Game — правила без картинки (их проверяют тесты), DiscScene — картинка, play() — кнопки, звуки и вибрация.
+Что задел лазер, решает то, что видно: размеры и место у правил и картинки общие (единицы — экрана 1280 × 720).
 """
 
 from __future__ import annotations
@@ -22,6 +23,13 @@ log = logging.getLogger(__name__)
 
 TITLE = "Чтение диска"
 TRACKS = 5                 # 0 — у самой середины, 4 — внешняя
+GAP = 34.5                 # между дорожками
+RADII = tuple(104.0 + GAP * i for i in range(TRACKS))
+GLIDE = 26.0               # как быстро лазер переезжает на другую дорожку
+RING, SPOT = 13.0, 5.0     # кольцо лазера: чем он читает; а царапина задевает его, только пройдя у самой середины
+CRACK = 15.0               # трещина заходит за свои крайние дорожки на столько
+NEAR = 12.0                # дальше от лазера, чем на столько градусов, задеть его нечем
+FINE = 0.8                 # диск поворачиваем мелкими шагами (градусов): между кадрами ничего не проскочит
 FULL = 700.0               # МБ на диске
 SPEEDS = (1, 2, 4, 8, 12, 16, 24, 32, 40, 52)
 TURN = (50, 58, 66, 74, 82, 90, 98, 106, 114, 122)           # градусов в секунду
@@ -35,6 +43,7 @@ GOLD_WORTH = 10.0
 FIX_EVERY = 45.0           # раз в столько секунд попадается полировка — если есть что чинить
 READY, PLAY, OVER, WIN = "ready", "play", "over", "win"
 DATA, SCRATCH, GOLD, POLISH = "data", "scratch", "gold", "polish"
+HALF = {DATA: 3.5, GOLD: 10.0, POLISH: 10.0}   # половина длины метки на дорожке
 
 
 @dataclass
@@ -46,6 +55,24 @@ class Item:
     taken: bool = False
     passed: bool = False
     shape: float = 0.0  # у царапин — свой рисунок
+    crack: tuple = ()   # ломаная царапины: (радиус, на сколько градусов она здесь впереди). По ней и рисуем, и считаем удар
+
+    def __post_init__(self) -> None:
+        if self.kind == SCRATCH:
+            inner, outer, n = RADII[self.lo] - CRACK, RADII[self.hi] + CRACK, 3 + 2 * (self.hi - self.lo + 1)
+            radii = [inner + (outer - inner) * i / (n - 1) for i in range(n)]
+            self.crack = tuple((r, math.sin(self.shape * 40 + i * 2.4) * 420 / r
+                                + math.sin(self.shape * 9) * 6 * (i / (n - 1) - 0.5)) for i, r in enumerate(radii))
+
+    def ahead(self, r: float) -> float:
+        """Сколько до лазера, стоящего на радиусе r (меньше нуля — уже прошло мимо)."""
+        bend = 0.0
+        if self.crack:
+            points = self.crack
+            i = max(0, min(len(points) - 2, int((r - points[0][0]) / (points[1][0] - points[0][0]))))
+            (r0, a0), (r1, a1) = points[i], points[i + 1]
+            bend = a0 + (a1 - a0) * max(0.0, min(1.0, (r - r0) / (r1 - r0)))
+        return math.radians(self.angle - bend) * r
 
 
 class Game:
@@ -65,6 +92,7 @@ class Game:
         self.time = 0.0
         self.level = 0
         self.track = 2
+        self.head = 2.0          # где лазер на самом деле: на новую дорожку он переезжает, а не прыгает
         self.spin = 0.0          # на сколько градусов диск уже повернулся
         self.safe = 0.0
         self.record = False
@@ -85,6 +113,11 @@ class Game:
         return True
 
     @property
+    def radius(self) -> float:
+        """На каком расстоянии от середины диска сейчас лазер."""
+        return RADII[0] + GAP * self.head
+
+    @property
     def speed(self) -> float:
         """Градусов в секунду сейчас. В начале диск раскручивается, после проигрыша — останавливается."""
         if self.state == READY:
@@ -98,8 +131,13 @@ class Game:
         self.since += dt
         turn = self.speed * dt
         self.spin = (self.spin + turn) % 360.0
-        for item in self.items:
-            item.angle -= turn
+        parts = max(1, math.ceil(turn / FINE))
+        for _ in range(parts):
+            self.head += (self.track - self.head) * (1 - math.exp(-GLIDE * dt / parts))
+            for item in self.items:
+                item.angle -= turn / parts
+                if item.angle < NEAR and not item.passed and self.state == PLAY:
+                    self._read(item)
         self.items = [i for i in self.items if i.angle > -BEHIND]
         if self.state != PLAY:
             return
@@ -112,28 +150,28 @@ class Game:
         self._next -= turn
         if self._next <= 0:
             self._pattern()
-        for item in self.items:
-            if not item.passed and item.angle <= 0:
-                item.passed = True
-                self._read(item)
-                if self.state != PLAY:
-                    return
 
     def _read(self, item: Item) -> None:
-        """Лазер дошёл до этого места диска."""
-        if not item.lo <= self.track <= item.hi:
-            return
+        """Лазер у этого места диска: достал до данных, задел царапину — или ещё нет, или уже поздно."""
+        r = self.radius
+        ahead = item.ahead(r)
         if item.kind == SCRATCH:
-            if self.safe > 0:
+            if item.angle < -NEAR:
+                item.passed = True
+            if abs(ahead) > SPOT or not RADII[item.lo] - CRACK - 2 <= r <= RADII[item.hi] + CRACK + 2 or self.safe > 0:
                 return
-            item.taken = True
+            item.taken = item.passed = True
             self.lives -= 1
             self.safe = SAFE
             self.events.append("hit")
             if self.lives <= 0:
                 self._finish(OVER)
             return
-        item.taken = True
+        if ahead < -HALF[item.kind] - RING:  # уехало из-под кольца
+            item.passed = True
+        if item.passed or ahead > 4 or abs(r - RADII[item.lo]) > GAP / 2:
+            return
+        item.taken = item.passed = True
         self.events.append(item.kind)
         if item.kind == POLISH:
             self.lives = min(LIVES, self.lives + 1)
@@ -188,7 +226,6 @@ SEMILIGHT = ("Bahnschrift SemiLight SemiCondensed", "Bahnschrift", "Segoe UI Sem
 TEXT, SOFT, HINT = (240, 246, 255), (200, 215, 240), (150, 172, 214)
 BLUE, WARM, RED, GREEN, LASER = (126, 204, 255), (255, 208, 96), (255, 104, 92), (132, 244, 178), (255, 255, 255)
 RADIUS = 268.0
-RADII = tuple(104.0 + 34.5 * i for i in range(TRACKS))
 CENTER_Y = 344.0
 LEFT = 80.0
 HINTS_START = [("выйти", "circle"), ("начать", "cross")]
@@ -206,7 +243,6 @@ class DiscScene:
     def __init__(self, game: Game):
         self.game = game
         self.way = 0                       # нажатия ↑/↓ с прошлого кадра
-        self._head = float(game.track)     # где лазер нарисован: догоняет дорожку плавно
         self._sparks: list[list] = []
         self._shake = 0.0
         self._pop = 0.0                    # цифра подпрыгивает
@@ -222,7 +258,6 @@ class DiscScene:
             self.way -= step
             game.move(step)
         game.step(min(dt, 0.05))
-        self._head += (game.track - self._head) * (1 - math.exp(-26 * dt))
         self._shake = max(0.0, self._shake - dt * 2.6)
         self._pop = max(0.0, self._pop - dt * 5)
         cx, cy = self.center(width, s)
@@ -271,7 +306,7 @@ class DiscScene:
                 continue
             r = RADII[item.lo] * s
             colour = {DATA: BLUE, GOLD: WARM, POLISH: GREEN}[item.kind]
-            sweep = 200 / RADII[item.lo] * 2 if item.kind == DATA else 1150 / RADII[item.lo]
+            sweep = math.degrees(2 * HALF[item.kind] / RADII[item.lo])
             g.arc(a(colour, 0.24 * k), cx, cy, r, at - sweep / 2, sweep, (17 if item.kind == DATA else 25) * s)
             g.arc(a(colour, k), cx, cy, r, at - sweep / 2, sweep, (8 if item.kind == DATA else 13) * s)
             if item.kind != DATA:
@@ -291,13 +326,8 @@ class DiscScene:
     @staticmethod
     def _scratch(g, cx, cy, s, item: Item, at: float, k: float, a) -> None:
         """Царапина поперёк дорожек: ломаная трещина с мягким красным светом."""
-        inner, outer = RADII[item.lo] - 15, RADII[item.hi] + 15
-        points, n = [], 3 + 2 * (item.hi - item.lo + 1)
-        for i in range(n):
-            r = inner + (outer - inner) * i / (n - 1)
-            bend = math.sin(item.shape * 40 + i * 2.4) * 420 / r + math.sin(item.shape * 9) * 6 * (i / (n - 1) - 0.5)
-            angle = math.radians(at + bend)
-            points.append((cx + r * s * math.cos(angle), cy + r * s * math.sin(angle)))
+        points = [(cx + r * s * math.cos(math.radians(at + bend)), cy + r * s * math.sin(math.radians(at + bend)))
+                  for r, bend in item.crack]
         g.curve(points, a(RED, 0.20 * k), 21 * s, tension=0)
         g.curve(points, a(RED, k), 5.2 * s, tension=0)
         g.curve(points, a((255, 226, 214), 0.9 * k), 1.8 * s, tension=0)
@@ -306,9 +336,7 @@ class DiscScene:
 
     def _laser(self, g, cx, cy, s, now, a) -> None:
         game = self.game
-        lo, hi = int(self._head), min(TRACKS - 1, int(self._head) + 1)
-        r = RADII[lo] + (RADII[hi] - RADII[lo]) * (self._head - lo)
-        y = cy - r * s
+        y = cy - game.radius * s
         blink = game.safe > 0 and game.state == PLAY and math.sin(now * 38) < -0.2
         power = 0.25 if blink else 1.0
         g.line(a(HINT, 0.45), cx, cy - 84 * s, cx, cy - (RADIUS + 20) * s, 2 * s)          # рельс
@@ -322,11 +350,11 @@ class DiscScene:
                    (cx - 2 * s, y)], fill=a(LASER, 0.20 * power))
         g.glow(a(LASER, 0.62 * power), cx, y, 27 * s)
         g.ellipse(a(LASER, power), cx, y, (6.4 + math.sin(now * 21) * 0.6) * s)
-        g.ellipse(a(LASER, 0.75 * power), cx, y, 13 * s, width=2.2 * s)
+        g.ellipse(a(LASER, 0.75 * power), cx, y, RING * s, width=2.2 * s)
 
     def _burst(self, cx, cy, s, item: Item) -> None:
         """Искры в том месте, где лазер что-то прочитал."""
-        x, y = cx, cy - RADII[self.game.track] * s
+        x, y = cx, cy - self.game.radius * s
         if item.kind == SCRATCH:
             self._shake, colour, count, force = 1.0, RED, 26, 330
         else:
@@ -431,12 +459,13 @@ REPEAT_DELAY, REPEAT_EVERY = 0.20, 0.085   # зажатая ↑/↓ ведёт �
 
 def play(splash, xinput, live, best: float = 0.0, on_score: Callable[[float], None] = lambda mb: None,
          clock: Callable[[], float] | None = None, scene: DiscScene | None = None) -> int | None:
-    """Показать игру. live — picker.live; on_score(МБ) зовётся после каждой попытки. None — вышли, CANCELLED — RESET."""
+    """Показать игру. live — picker.live; on_score(МБ) зовётся после каждой попытки и когда вышли посреди неё.
+    None — вышли, CANCELLED — RESET."""
     import time
     clock = clock or time.monotonic
     scene = scene or DiscScene(Game(best))
     game = scene.game
-    state = {"held": 0, "at": 0.0, "shown": HINTS_START}
+    state = {"held": 0, "at": 0.0, "shown": HINTS_START, "told": 0.0}
     page = {"kind": "scene", "scene": scene, "hints": HINTS_START}
 
     def hints(new: list) -> None:
@@ -444,10 +473,13 @@ def play(splash, xinput, live, best: float = 0.0, on_score: Callable[[float], No
             state["shown"] = new
             splash.update_page({**page, "hints": new}, "")
 
+    def tell() -> None:
+        if game.score != state["told"]:
+            state["told"] = game.score
+            on_score(game.score)
+
     def tick(action: str | None, held: set[str]) -> bool:
         if action == "back":
-            if game.state == PLAY and game.score:  # бросили посреди чтения: рекорд всё равно засчитан
-                on_score(game.score)
             return True
         if action == "ok" and (game.state == READY or game.state in (OVER, WIN) and game.since > 0.7):
             game.start()
@@ -469,12 +501,12 @@ def play(splash, xinput, live, best: float = 0.0, on_score: Callable[[float], No
                 splash.play(SOUNDS[event])
                 played = event not in ("data",)
             if event in ("over", "win"):
-                on_score(game.score)
+                tell()
                 hints(HINTS_AGAIN)
         return False
 
     log.info("Мини-игра «%s», рекорд %d МБ", TITLE, best)
     result = live(splash, xinput, page, tick)
-    if result is not None and game.state == PLAY:  # RESET или диск посреди игры — рекорд тоже засчитан
-        on_score(game.score)
+    if game.score:            # закрыли посреди чтения: прочитанное тоже засчитано
+        tell()
     return result

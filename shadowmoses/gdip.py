@@ -22,6 +22,7 @@ WRAP_FLIP = 3
 LINE_JOIN_ROUND = 2
 LINE_CAP_FLAT, LINE_CAP_ROUND = 0, 2
 TEXT_ANTIALIAS_GRIDFIT = 3
+TEXT_ANTIALIAS = 4
 INTERPOLATION_BILINEAR = 3
 INTERPOLATION_NEAREST = 5
 INTERPOLATION_HQ_BICUBIC = 7
@@ -353,6 +354,16 @@ class Graphics:
         finally:
             gdiplus.GdipDeleteBrush(brush)
             gdiplus.GdipDeleteStringFormat(fmt)
+
+    @contextmanager
+    def even_text(self):
+        """Буквы стоят ровно там, где их намерила measure(), без подгонки к точкам экрана: для слов, которые
+        рисуют по одному."""
+        gdiplus.GdipSetTextRenderingHint(self.g, TEXT_ANTIALIAS)
+        try:
+            yield
+        finally:
+            gdiplus.GdipSetTextRenderingHint(self.g, TEXT_ANTIALIAS_GRIDFIT)
 
     def paragraph(self, text: str, font, color: int, x: float, y: float, w: float, h: float,
                   align: int = ALIGN_NEAR) -> None:
